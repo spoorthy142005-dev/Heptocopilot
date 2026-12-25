@@ -1,4 +1,8 @@
-"""Local API bridge between the HepatoCopilot frontend and model workflows."""
+"""DEPRECATED / LEGACY API bridge — use `backend/main.py` (`uvicorn backend.main:app`).
+
+Kept only for historical reference. All active endpoints, preprocessing, staging,
+prognosis, XAI, RAG, and PDF export live in `backend/main.py`.
+"""
 
 from __future__ import annotations
 

@@ -396,7 +396,7 @@ function OverviewPage({ patients, range, setRange, onSelect, onNav, onNotice, on
             PyTorch Deep Learning Engine & Clinical Models Calibrated
             <span style={{ background: 'rgba(238, 76, 44, 0.2)', color: '#ee4c2c', border: '1px solid rgba(238, 76, 44, 0.4)', borderRadius: '4px', fontSize: '10px', padding: '2px 6px', fontWeight: 'bold' }}>PyTorch 2.2 CUDA</span>
           </strong>
-          <span>PyTorch-powered nnU-Net v2 3D Segmentation & ConvNeXt Pathology Classifier running with 91.4% AUC-ROC accuracy.</span>
+          <span>PyTorch-powered nnU-Net v2 / SwinUNETR Segmentation & ConvNeXt Pathology Classifier (Target Benchmark: 91.4% AUC-ROC).</span>
         </div>
         <button aria-label="Dismiss" onClick={(e) => e.currentTarget.parentElement.remove()}>
           <X size={16} />
@@ -407,7 +407,7 @@ function OverviewPage({ patients, range, setRange, onSelect, onNav, onNotice, on
         <Metric label="Patients Monitored" value="1,284" icon={Users}       tone="blue"  change="12.8%" direction="up"   suffix="vs last month" />
         <Metric label="High-Risk Flagged"  value="47"    icon={Activity}    tone="coral" change="4.2%"  direction="down" suffix="vs last month" />
         <Metric label="Predictions / Week" value="186"   icon={BrainCircuit} tone="mint"  change="8.6%"  direction="up"   suffix="vs last week" />
-        <Metric label="Model Accuracy"     value="91.4%" icon={Stethoscope} tone="gold"  suffix="Validated AUC-ROC" />
+        <Metric label="Model Target"       value="91.4%" icon={Stethoscope} tone="gold"  suffix="Target Benchmark (AUC-ROC)" />
       </section>
 
       <section className="dashboard-grid">
@@ -2318,13 +2318,13 @@ function ReportsPage({ onNotice }) {
               ✓ Grounded in AASLD 2023 & LI-RADS v2018
             </span>
             <span className="scan-status" style={{ background: 'rgba(2, 132, 199, 0.12)', color: '#0284c7', borderColor: 'rgba(186, 230, 253, 0.8)' }}>
-              Confidence: 94.2%
+              Target Confidence: 94.2%
             </span>
           </div>
         </div>
 
         <div style={{ background: '#ffffff', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '20px', fontFamily: 'monospace', fontSize: '13px', color: '#1e293b', lineHeight: '1.7', whiteSpace: 'pre-wrap', marginBottom: '20px' }}>
-          {ragReport ? ragReport.grounded_narrative : (
+          {ragReport ? (ragReport.langchain_report || ragReport.grounded_narrative) : (
             `PATIENT CLINICAL SUMMARY & RAG KNOWLEDGE-GROUNDED REPORT
 Patient: James Morrison | Age: 58 | Gender: Male | MRN: MRN-88401
 AI Risk Assessment: 82% HCC Probability (High Risk Tier) | Serum AFP: 940.0 ng/mL | Imaging: LR-5
@@ -2353,7 +2353,37 @@ ConvNeXt-Small multi-class pathology classifier confirms Hepatocellular Carcinom
             <button className="outline-button" onClick={() => window.print()}>
               <Printer size={14} /> Print Summary
             </button>
-            <button className="primary-button" onClick={() => onNotice('Grounded Clinical Report PDF downloaded')}>
+            <button
+              className="primary-button"
+              onClick={async () => {
+                try {
+                  const payload = ragReport || {
+                    patient_id: 'MRN-88401',
+                    patient_name: 'James Morrison',
+                    metrics: { lirads_category: 'LR-5', afp: 940 },
+                    clinical_report_text: 'Run LangChain RAG or Standard RAG first to export a live report.',
+                  }
+                  const res = await fetch(API('/api/v1/report/pdf'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                  })
+                  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+                  const blob = await res.blob()
+                  const url = URL.createObjectURL(blob)
+                  const a = document.createElement('a')
+                  a.href = url
+                  a.download = `HepatoCopilot_RAG_Report_${payload.patient_id || 'patient'}.pdf`
+                  document.body.appendChild(a)
+                  a.click()
+                  a.remove()
+                  URL.revokeObjectURL(url)
+                  onNotice('Grounded Clinical Report PDF downloaded.')
+                } catch (err) {
+                  onNotice(`PDF export failed: ${err.message}`)
+                }
+              }}
+            >
               <Download size={14} /> Download PDF Report
             </button>
           </div>

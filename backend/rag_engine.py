@@ -302,7 +302,8 @@ def generate_rag_report(
         f"• Recommended Clinical Pathway: {pathway}",
         f"• Primary Intervention: {primary_tx}.",
         f"• Preserved Reserve Check: Confirmed {albi_grade} and Child-Pugh {child_pugh} compatibility.",
-        f"• Follow-up Surveillance: Repeat multiphasic contrast CT/MRI and serum AFP in 6 to 8 weeks."
+        f"• Follow-up Surveillance: Repeat multiphasic contrast CT/MRI and serum AFP in 6 to 8 weeks.",
+        "\nNOTICE & CLINICAL DISCLAIMER: This report is generated for clinician decision support only and is NOT an autonomous diagnosis. All outputs require review by a qualified physician alongside clinical history, imaging, and pathology.",
     ])
 
     report_narrative = "\n".join(narrative_lines)
@@ -317,4 +318,5 @@ def generate_rag_report(
         "retrieved_guidelines": retrieved,
         "rag_confidence_score": round(float(np.mean([g['similarity_score'] for g in retrieved])), 3),
         "grounding_status": "Grounded in AASLD 2023, ACR LI-RADS v2018, EASL 2022 & BCLC Standards",
+        "disclaimer": "NOTICE & CLINICAL DISCLAIMER: This report is generated for clinician decision support only and is NOT an autonomous diagnosis. All outputs require review by a qualified physician alongside clinical history, imaging, and pathology.",
     }

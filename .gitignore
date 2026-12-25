@@ -32,6 +32,8 @@ flutter_dashboard/build/
 
 # Data
 data/
+data_cache/
+models/checkpoints/
 datasets/
 outputs/
 results/

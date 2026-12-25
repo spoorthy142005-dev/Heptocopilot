@@ -27,14 +27,14 @@ export const SUBSYSTEM_METRICS = [
     color: '#3b82f6'
   },
   {
-    subsystem: 'Asynchronous API Gateway (FastAPI/Celery)',
+    subsystem: 'API Gateway (FastAPI / Uvicorn)',
     metric: 'Mean Response Latency',
     score: '142 ms',
     color: '#f59e0b'
   }
 ]
 
-export const LATEX_TABLE_STRING = `$$\\begin{array}{|l|l|c|} \\hline \\textbf{Subsystem / Engine} & \\textbf{Core Metric} & \\textbf{Performance Score} \\\\ \\hline \\text{3D Volumetric Segmentation (nnU-Net)} & \\text{Dice Similarity Coefficient (DSC)} & \\mathbf{\\ge 0.90} \\\\ \\hline \\text{Pathology Classifier (ConvNeXt-Small)} & \\text{AUC-ROC Score} & \\mathbf{91.4\\%} \\\\ \\hline \\text{Multimodal Survival Prognosis (DeepSurv)} & \\text{Concordance Index (C-Index)} & \\mathbf{0.78} \\\\ \\hline \\text{Knowledge-Grounded Reporting (LangChain RAG)} & \\text{Guideline Grounding Confidence} & \\mathbf{94.2\\%} \\\\ \\hline \\text{Asynchronous API Gateway (FastAPI/Celery)} & \\text{Mean Response Latency} & \\mathbf{142\\text{ ms}} \\\\ \\hline \\end{array}$$`
+export const LATEX_TABLE_STRING = `$$\\begin{array}{|l|l|c|} \\hline \\textbf{Subsystem / Engine} & \\textbf{Core Metric} & \\textbf{Target Benchmark} \\\\ \\hline \\text{3D Volumetric Segmentation (nnU-Net)} & \\text{Dice Similarity Coefficient (DSC)} & \\mathbf{\\ge 0.90} \\\\ \\hline \\text{Pathology Classifier (ConvNeXt-Small)} & \\text{AUC-ROC Score} & \\mathbf{91.4\\%} \\\\ \\hline \\text{Multimodal Survival Prognosis (DeepSurv)} & \\text{Concordance Index (C-Index)} & \\mathbf{0.78} \\\\ \\hline \\text{Knowledge-Grounded Reporting (LangChain RAG)} & \\text{Guideline Grounding Confidence} & \\mathbf{94.2\\%} \\\\ \\hline \\text{API Gateway (FastAPI / Uvicorn)} & \\text{Mean Response Latency} & \\mathbf{142\\text{ ms}} \\\\ \\hline \\end{array}$$`
 
 export default function SubsystemPerformanceCard({ onNotice }) {
   const [viewMode, setViewMode] = useState('table') // 'table' | 'latex'
@@ -52,13 +52,13 @@ export default function SubsystemPerformanceCard({ onNotice }) {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
         <div>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.5px', color: '#0284c7', marginBottom: '4px' }}>
-            <BrainCircuit size={14} /> HEPA-COPILOT AI ENGINE BENCHMARKS
+            <BrainCircuit size={14} /> HEPATOCOPILOT AI TARGET BENCHMARKS
           </div>
           <h2 style={{ fontSize: '17px', fontWeight: '700', color: '#1e1b4b', margin: 0 }}>
             Subsystem Core Metrics & Performance Scorecard
           </h2>
           <p style={{ fontSize: '12px', color: '#475569', margin: '4px 0 0 0' }}>
-            Quantitative clinical decision-support telemetry across deep learning pipelines and API execution engines.
+            Target evaluation benchmarks across deep learning modules and API engines (unverified until clinical cohort training is complete).
           </p>
         </div>
 
@@ -134,7 +134,7 @@ export default function SubsystemPerformanceCard({ onNotice }) {
               <tr style={{ background: '#f0f9ff', borderBottom: '1px solid rgba(186, 230, 253, 0.8)' }}>
                 <th style={{ padding: '12px 16px', fontWeight: '700', color: '#1e1b4b' }}>Subsystem / Engine</th>
                 <th style={{ padding: '12px 16px', fontWeight: '700', color: '#1e1b4b' }}>Core Metric</th>
-                <th style={{ padding: '12px 16px', fontWeight: '700', color: '#1e1b4b', textAlign: 'center' }}>Performance Score</th>
+                <th style={{ padding: '12px 16px', fontWeight: '700', color: '#1e1b4b', textAlign: 'center' }}>Target Benchmark</th>
               </tr>
             </thead>
             <tbody>

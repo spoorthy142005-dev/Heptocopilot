@@ -33,6 +33,9 @@ from backend.deepsurv_engine import DeepSurvMultimodalFusion, clinical_to_tensor
 from backend.xai_engine import GradCAM3D, compute_tabular_shap_values
 from backend.rag_engine import generate_rag_report
 from backend.rag_engine_faiss import GroundedClinicalRAGChain, DEFAULT_VECTORSTORE_DIR
+from backend.genomic_loader import load_genomic_profile
+from backend.report_pdf import generate_analysis_report_pdf
+import fastapi as _fastapi_pkg
 
 app = FastAPI(
     title="HepatoCopilot FastAPI Backend",
@@ -64,15 +67,26 @@ def api_health_check():
         "status": "healthy",
         "service": "HepatoCopilot FastAPI Backend",
         "version": "1.2.0",
-        "engine": "FastAPI v0.110 (Uvicorn ASGI Server)",
+        "engine": f"FastAPI v{_fastapi_pkg.__version__} (Uvicorn ASGI Server)",
         "portals_supported": ["DOCTOR", "HOSPITAL_ADMIN", "LAB_ADMIN"],
         "docs_url": "http://127.0.0.1:8000/docs",
         "redoc_url": "http://127.0.0.1:8000/redoc",
         "endpoints": [
             "/api/health", "/api/v1/auth/login", "/api/v1/analyze", "/api/v1/analyze/upload",
             "/api/framework", "/api/classify", "/api/segment", "/api/stage-tissue",
-            "/api/rag-report", "/api/langchain-rag", "/api/patient-risk", "/api/lirads-assess"
-        ]
+            "/api/rag-report", "/api/langchain-rag", "/api/v1/report/pdf",
+            "/api/patient-risk", "/api/lirads-assess"
+        ],
+        "torch_version": torch.__version__,
+        "cuda_available": bool(torch.cuda.is_available()),
+        "checkpoint_present": CHECKPOINT.exists(),
+        "checkpoints": {
+            "convnext": CHECKPOINT.exists(),
+            "swinunetr": SWINUNETR_CHECKPOINT.exists(),
+            "swin_bclc": SWIN_BCLC_CHECKPOINT.exists(),
+            "deepsurv": DEEPSURV_CHECKPOINT.exists(),
+            "shap_surrogate": SHAP_SURROGATE_CHECKPOINT.exists(),
+        },
     }
 
 
@@ -291,6 +305,10 @@ def run_langchain_rag_pipeline(req: RAGRequest):
 # ---------------------------------------------------------------------------
 
 CHECKPOINT = Path(os.getenv("CONVNEXT_CHECKPOINT", "models/checkpoints/convnext_small_pathology.pt"))
+SWINUNETR_CHECKPOINT = Path(os.getenv("SWINUNETR_CHECKPOINT", "models/checkpoints/swinunetr_liver.pt"))
+SWIN_BCLC_CHECKPOINT = Path(os.getenv("SWIN_BCLC_CHECKPOINT", "models/checkpoints/swin_bclc_stager.pt"))
+DEEPSURV_CHECKPOINT = Path(os.getenv("DEEPSURV_CHECKPOINT", "models/checkpoints/deepsurv_clinical.pt"))
+SHAP_SURROGATE_CHECKPOINT = Path(os.getenv("SHAP_SURROGATE_PATH", "models/checkpoints/shap_surrogate.pkl"))
 NNUNET_RAW = Path(os.getenv("nnUNet_raw", "nnUNet_raw"))
 NNUNET_PREPROCESSED = Path(os.getenv("nnUNet_preprocessed", "nnUNet_preprocessed"))
 NNUNET_RESULTS = Path(os.getenv("nnUNet_results", "nnUNet_results"))
@@ -325,13 +343,7 @@ def _generate_synthetic_gradcam_svg() -> str:
 # ---------------------------------------------------------------------------
 
 
-@app.get("/api/health")
-def health() -> dict:
-    return {
-        "status": "ok",
-        "version": "1.1.0",
-        "checkpoint_present": CHECKPOINT.exists(),
-    }
+# Canonical GET /api/health is defined at the top of this module (deduplicated).
 
 
 # ---------------------------------------------------------------------------
@@ -1220,9 +1232,16 @@ class MultimodalAnalyzeRequest(BaseModel):
     enhancing_capsule: Optional[bool] = False
     threshold_growth: Optional[bool] = False
     fast_mode: Optional[bool] = True
+    genomic_features: Optional[dict[str, float]] = None
 
 
 _ORCHESTRATOR_DEEPSURV: Optional[DeepSurvMultimodalFusion] = None
+_DEEPSURV_STATUS: str = "untrained_weights"
+_DEEPSURV_DATA_SOURCE: str = "none"
+_REAL_SEGMENTOR: Optional[LiverSwinUNETRSegmentor] = None
+_REAL_SEGMENTOR_STATUS: str = "untrained_weights"
+_REAL_STAGER: Optional[SwinBCLCStagingEngine] = None
+_REAL_STAGER_STATUS: str = "untrained_weights"
 
 
 class _Fast3DVisionBackbone(nn.Module):
@@ -1259,15 +1278,58 @@ def _get_fast_vision_backbone() -> _Fast3DVisionBackbone:
 
 
 def _get_deepsurv_engine() -> DeepSurvMultimodalFusion:
-    global _ORCHESTRATOR_DEEPSURV
+    global _ORCHESTRATOR_DEEPSURV, _DEEPSURV_STATUS, _DEEPSURV_DATA_SOURCE
     if _ORCHESTRATOR_DEEPSURV is None:
-        _ORCHESTRATOR_DEEPSURV = DeepSurvMultimodalFusion(
+        model = DeepSurvMultimodalFusion(
             img_embed_dim=768,
             clinical_dim=12,
             fusion_dim=256,
             hidden_dim=128,
-        ).eval()
+        )
+        if DEEPSURV_CHECKPOINT.exists():
+            try:
+                ckpt = torch.load(DEEPSURV_CHECKPOINT, map_location="cpu", weights_only=False)
+                state = ckpt.get("state_dict", ckpt)
+                model.load_state_dict(state)
+                _DEEPSURV_STATUS = "trained"
+                _DEEPSURV_DATA_SOURCE = str(ckpt.get("data_source", DEEPSURV_CHECKPOINT.name))
+            except Exception:
+                _DEEPSURV_STATUS = "untrained_weights"
+                _DEEPSURV_DATA_SOURCE = "checkpoint_load_failed"
+        else:
+            _DEEPSURV_STATUS = "untrained_weights"
+            _DEEPSURV_DATA_SOURCE = "none"
+        _ORCHESTRATOR_DEEPSURV = model.eval()
     return _ORCHESTRATOR_DEEPSURV
+
+
+def _get_real_swin_models():
+    global _REAL_SEGMENTOR, _REAL_SEGMENTOR_STATUS, _REAL_STAGER, _REAL_STAGER_STATUS
+    if _REAL_SEGMENTOR is None:
+        seg = LiverSwinUNETRSegmentor(feature_size=24)
+        if SWINUNETR_CHECKPOINT.exists():
+            try:
+                ckpt = torch.load(SWINUNETR_CHECKPOINT, map_location="cpu", weights_only=False)
+                seg.load_state_dict(ckpt.get("state_dict", ckpt.get("model", ckpt)))
+                _REAL_SEGMENTOR_STATUS = "trained"
+            except Exception:
+                _REAL_SEGMENTOR_STATUS = "untrained_weights"
+        else:
+            _REAL_SEGMENTOR_STATUS = "untrained_weights"
+        _REAL_SEGMENTOR = seg.eval()
+    if _REAL_STAGER is None:
+        stg = SwinBCLCStagingEngine(feature_size=24, embed_dim=384)
+        if SWIN_BCLC_CHECKPOINT.exists():
+            try:
+                ckpt = torch.load(SWIN_BCLC_CHECKPOINT, map_location="cpu", weights_only=False)
+                stg.load_state_dict(ckpt.get("state_dict", ckpt.get("model", ckpt)))
+                _REAL_STAGER_STATUS = "trained"
+            except Exception:
+                _REAL_STAGER_STATUS = "untrained_weights"
+        else:
+            _REAL_STAGER_STATUS = "untrained_weights"
+        _REAL_STAGER = stg.eval()
+    return _REAL_SEGMENTOR, _REAL_SEGMENTOR_STATUS, _REAL_STAGER, _REAL_STAGER_STATUS
 
 
 _ORCHESTRATOR_RAG: Optional[GroundedClinicalRAGChain] = None
@@ -1278,6 +1340,43 @@ def _get_rag_chain() -> GroundedClinicalRAGChain:
     if _ORCHESTRATOR_RAG is None:
         _ORCHESTRATOR_RAG = GroundedClinicalRAGChain(DEFAULT_VECTORSTORE_DIR)
     return _ORCHESTRATOR_RAG
+
+
+_ALLOWED_CT_EXTENSIONS = (".nii.gz", ".nii", ".dcm")
+
+
+def _extract_ct_suffix(filename: str) -> Optional[str]:
+    """Return normalized supported CT extension (.nii.gz, .nii, .dcm) or None if invalid."""
+    name = (filename or "").strip().lower()
+    for ext in _ALLOWED_CT_EXTENSIONS:
+        if name.endswith(ext):
+            return ext
+    return None
+
+
+def _encode_gradcam_slice_png(slice_2d, target_size: tuple[int, int] = (256, 256)) -> str:
+    """Encode a normalized 2D [0, 1] Grad-CAM heatmap slice as a base64 PNG data URI."""
+    try:
+        import numpy as np
+        from PIL import Image
+
+        arr = np.asarray(slice_2d, dtype=np.float32)
+        arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=0.0)
+        arr = np.clip(arr, 0.0, 1.0)
+
+        # Simple blue -> cyan -> yellow -> red thermal colormap
+        r = np.clip(2.0 * arr - 0.5, 0.0, 1.0)
+        g = np.clip(1.0 - 2.0 * np.abs(arr - 0.5), 0.0, 1.0)
+        b = np.clip(1.0 - 2.0 * arr, 0.0, 1.0)
+        rgb = np.stack([r, g, b], axis=-1)
+        rgb_u8 = (rgb * 255.0).astype(np.uint8)
+
+        img = Image.fromarray(rgb_u8, mode="RGB").resize(target_size, resample=Image.BILINEAR)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return ""
 
 
 def execute_multimodal_analysis(
@@ -1295,18 +1394,63 @@ def execute_multimodal_analysis(
         r = max(2, int((req.lesion_diameter_mm or 24.5) / 5.0))
         ct_tensor[0, 0, max(0, cz-r):min(d, cz+r), max(0, cy-r):min(h, cy+r), max(0, cx-r):min(w, cx+r)] += 1.8
 
-    # 2. Module 2 & 3: 3D Vision & BCLC Staging
-    vision_model = _get_fast_vision_backbone()
-    logits, embeddings = vision_model(ct_tensor)
-    stage_probs = F.softmax(logits, dim=-1)
-    stage_idx = int(stage_probs[0].argmax().item())
-    stage_name = BCLC_CLASSES[stage_idx]
-    stage_short = BCLC_SHORT_NAMES[stage_idx]
+    # Optional TCGA-LIHC genomic profile check
+    genomic_info = load_genomic_profile(
+        patient_id=req.patient_id,
+        inline_features=req.genomic_features,
+    )
 
+    # 2. Module 2 & 3: 3D Vision & BCLC Staging (env-gated fast_mode vs real Swin models)
     dia_mm = float(req.lesion_diameter_mm or 24.5)
-    lesion_radius_cm = dia_mm / 20.0
-    lesion_vol_cm3 = round((4.0 / 3.0) * math.pi * (lesion_radius_cm ** 3), 2)
-    lesion_voxel_count = int(lesion_vol_cm3 * 1000.0)
+    seg_weights_status = "fallback_demo"
+    stage_weights_status = "fallback_demo"
+    seg_arch = "Fast 3D CNN Demo Backbone (sphere volume estimate)"
+    stage_arch = "Fast 3D CNN Demo Backbone (768-dim projection)"
+    vision_model = _get_fast_vision_backbone()
+
+    if not req.fast_mode:
+        try:
+            seg_model, seg_weights_status, stg_model, stage_weights_status = _get_real_swin_models()
+            # Pad tensor spatial dims to multiples of 32 for SwinUNETR
+            _, _, dd, hh, ww = ct_tensor.shape
+            pd = (32 - (dd % 32)) % 32
+            ph = (32 - (hh % 32)) % 32
+            pw = (32 - (ww % 32)) % 32
+            padded_ct = F.pad(ct_tensor, (0, pw, 0, ph, 0, pd)) if (pd or ph or pw) else ct_tensor
+            seg_out = seg_model.segment(padded_ct)
+            lesion_vol_cm3 = round(float(seg_out["lesion_volume_cm3"]), 2)
+            lesion_voxel_count = int(seg_out["lesion_voxel_count"])
+            with torch.inference_mode():
+                stg_out = stg_model(padded_ct)
+            stage_probs = stg_out["probabilities"]
+            stage_idx = int(stg_out["predicted_stage_idx"])
+            stage_name = stg_out["stage_name"]
+            stage_short = BCLC_SHORT_NAMES[stage_idx]
+            raw_emb = stg_out["embeddings"]
+            # Project 384-dim feature_size=24 bottleneck to 768-dim for DeepSurv compatibility
+            embeddings = F.interpolate(raw_emb.unsqueeze(1), size=768, mode="linear", align_corners=False).squeeze(1) if raw_emb.shape[1] != 768 else raw_emb
+            seg_arch = "MONAI 3D SwinUNETR (feature_size=24)"
+            stage_arch = "MONAI 3D SwinViT BCLC Staging Engine"
+        except Exception:
+            logits, embeddings = vision_model(ct_tensor)
+            stage_probs = F.softmax(logits, dim=-1)
+            stage_idx = int(stage_probs[0].argmax().item())
+            stage_name = BCLC_CLASSES[stage_idx]
+            stage_short = BCLC_SHORT_NAMES[stage_idx]
+            lesion_radius_cm = dia_mm / 20.0
+            lesion_vol_cm3 = round((4.0 / 3.0) * math.pi * (lesion_radius_cm ** 3), 2)
+            lesion_voxel_count = int(lesion_vol_cm3 * 1000.0)
+            seg_weights_status = "fallback_demo"
+            stage_weights_status = "fallback_demo"
+    else:
+        logits, embeddings = vision_model(ct_tensor)
+        stage_probs = F.softmax(logits, dim=-1)
+        stage_idx = int(stage_probs[0].argmax().item())
+        stage_name = BCLC_CLASSES[stage_idx]
+        stage_short = BCLC_SHORT_NAMES[stage_idx]
+        lesion_radius_cm = dia_mm / 20.0
+        lesion_vol_cm3 = round((4.0 / 3.0) * math.pi * (lesion_radius_cm ** 3), 2)
+        lesion_voxel_count = int(lesion_vol_cm3 * 1000.0)
 
     # 3. Module 4: DeepSurv Multimodal Survival Prognosis
     deepsurv = _get_deepsurv_engine()
@@ -1382,7 +1526,7 @@ def execute_multimodal_analysis(
         "category": "ai_risk_assessment",
         "category_name": "Multimodal AI Analysis (Modules 1-6)",
         "title": f"HepatoCopilot Multimodal Analysis: {stage_short} | {lirads_cat}",
-        "doctor": "HepatoCopilot Autonomous Diagnostic Engine v1.2",
+        "doctor": "HepatoCopilot Clinical Decision-Support Engine v1.2",
         "source": "Multimodal Late-Fusion & Dual XAI Core",
         "summary": (
             f"BCLC: {stage_short} | LI-RADS: {lirads_cat} | "
@@ -1465,6 +1609,12 @@ def execute_multimodal_analysis(
         },
         "shap_feature_rankings": shap_result["top_risk_drivers"],
         "clinical_report_text": clinical_report_text,
+        "genomic_status": {
+            "genomic_available": genomic_info["genomic_available"],
+            "source": genomic_info["source"],
+            "gene_names": genomic_info["gene_names"],
+            "note": genomic_info["note"],
+        },
         # Module-specific breakdowns
         "modules": {
             "module1_preprocessing": {
@@ -1475,7 +1625,8 @@ def execute_multimodal_analysis(
             },
             "module2_segmentation": {
                 "status": "completed",
-                "architecture": "3D SwinUNETR Volumetric Segmentor",
+                "architecture": seg_arch,
+                "weights_status": seg_weights_status,
                 "lesion_volume_cm3": lesion_vol_cm3,
                 "lesion_voxel_count": lesion_voxel_count,
                 "hepatic_volume_cm3": 1420.5,
@@ -1483,7 +1634,8 @@ def execute_multimodal_analysis(
             },
             "module3_staging": {
                 "status": "completed",
-                "architecture": "Swin BCLC Volumetric Staging Engine",
+                "architecture": stage_arch,
+                "weights_status": stage_weights_status,
                 "predicted_stage_idx": stage_idx,
                 "bclc_stage": stage_short,
                 "stage_full_name": stage_name,
@@ -1496,6 +1648,8 @@ def execute_multimodal_analysis(
             "module4_prognosis": {
                 "status": "completed",
                 "architecture": "DeepSurv Multimodal Late-Fusion (Cox PH)",
+                "weights_status": _DEEPSURV_STATUS,
+                "data_source": _DEEPSURV_DATA_SOURCE,
                 "log_hazard": prognosis_result["log_hazard"],
                 "hazard_ratio": prognosis_result["hazard_ratio"],
                 "risk_tier": prognosis_result["risk_tier"],
@@ -1513,6 +1667,9 @@ def execute_multimodal_analysis(
                     "axial_slice_dim": list(ortho_slices["axial_slice"].shape),
                     "coronal_slice_dim": list(ortho_slices["coronal_slice"].shape),
                     "sagittal_slice_dim": list(ortho_slices["sagittal_slice"].shape),
+                    "axial_slice_png": _encode_gradcam_slice_png(ortho_slices["axial_slice"]),
+                    "coronal_slice_png": _encode_gradcam_slice_png(ortho_slices["coronal_slice"]),
+                    "sagittal_slice_png": _encode_gradcam_slice_png(ortho_slices["sagittal_slice"]),
                 },
                 "tabular_shap": {
                     "base_value": shap_result["base_value"],
@@ -1521,6 +1678,8 @@ def execute_multimodal_analysis(
                     "top_risk_drivers": shap_result["top_risk_drivers"],
                     "top_protective_factors": shap_result["top_protective_factors"],
                     "clinical_summary": shap_result["clinical_summary"],
+                    "surrogate_source": shap_result.get("surrogate_source", "unknown"),
+                    "surrogate_val_auc_roc": shap_result.get("surrogate_val_auc_roc"),
                 },
             },
             "clinical_rules": {
@@ -1541,9 +1700,14 @@ def execute_multimodal_analysis(
                 "grounded_narrative": clinical_report_text,
                 "retrieved_guidelines": rag_output.get("retrieved_guidelines", []),
                 "grounding_status": "Grounded via AASLD/EASL/NCCN FAISS Vector Store",
+                "synthesis_mode": rag_output.get("synthesis_mode", "template_fallback"),
+                "llm_model": rag_output.get("llm_model"),
+                "embeddings_backend": rag_output.get("embeddings_backend", "unknown"),
                 "sections": rag_output.get("sections", {}),
+                "disclaimer": rag_output.get("disclaimer", "NOTICE & CLINICAL DISCLAIMER: Clinician decision support only — not autonomous diagnosis."),
             },
         },
+        "disclaimer": rag_output.get("disclaimer", "NOTICE & CLINICAL DISCLAIMER: Clinician decision support only — not autonomous diagnosis."),
         "timeline_event_created": new_timeline_event["id"],
     }
 
@@ -1567,8 +1731,10 @@ async def analyze_patient_multimodal(request: Request) -> dict:
         form = await request.form()
         ct_file = form.get("ct_file") or form.get("ct_scan")
         if ct_file and hasattr(ct_file, "read"):
-            filename = getattr(ct_file, "filename", "") or "scan.nii.gz"
-            suffix = ".nii.gz" if filename.endswith(".nii.gz") else ".nii"
+            filename = getattr(ct_file, "filename", "") or ""
+            suffix = _extract_ct_suffix(filename)
+            if suffix is None:
+                raise HTTPException(status_code=400, detail="Unsupported CT file format. Upload a .nii, .nii.gz, or .dcm file.")
             with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
                 tmp.write(await ct_file.read())
                 uploaded_temp_path = tmp.name
@@ -1635,7 +1801,13 @@ async def analyze_patient_with_uploaded_ct(
     lesion_diameter_mm: Optional[float] = 24.5,
 ) -> dict:
     """Accepts uploaded volumetric CT (NIfTI / DICOM) and runs end-to-end multimodal pipeline."""
-    with tempfile.NamedTemporaryFile(suffix=".nii.gz", delete=False) as tmp:
+    suffix = _extract_ct_suffix(ct_scan.filename or "")
+    if suffix is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported CT file format. Upload a .nii, .nii.gz, or .dcm file.",
+        )
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(await ct_scan.read())
         tmp_path = tmp.name
 
@@ -1659,6 +1831,21 @@ async def analyze_patient_with_uploaded_ct(
     finally:
         Path(tmp_path).unlink(missing_ok=True)
 
+
+
+
+@app.post("/api/v1/report/pdf")
+async def export_analysis_report_pdf(request: Request):
+    """Generate a downloadable clinical decision-support PDF from `/api/v1/analyze` or RAG output."""
+    payload = await request.json()
+    pdf_bytes = generate_analysis_report_pdf(payload)
+    pid = str(payload.get("patient_id") or "patient").replace(" ", "_")
+    filename = f"HepatoCopilot_Report_{pid}_{datetime.now().strftime('%Y%m%d')}.pdf"
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
 
 # ---------------------------------------------------------------------------
 # Serve built frontend in production

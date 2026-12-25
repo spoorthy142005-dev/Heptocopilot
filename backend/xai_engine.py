@@ -348,7 +348,31 @@ def _create_and_train_clinical_surrogate() -> Tuple[GradientBoostingClassifier, 
 
 
 # Global singleton cache for explainer to maximize performance
-_SURROGATE_MODEL, _REFERENCE_DATA = _create_and_train_clinical_surrogate()
+def _load_or_build_clinical_surrogate():
+    import os
+    import pickle
+
+    default_path = _PROJECT_ROOT / "models" / "checkpoints" / "shap_surrogate.pkl"
+    ckpt_path = Path(os.getenv("SHAP_SURROGATE_PATH", str(default_path)))
+    if ckpt_path.exists():
+        try:
+            with ckpt_path.open("rb") as f:
+                bundle = pickle.load(f)
+            if list(bundle.get("feature_keys", [])) == list(SHAP_FEATURE_KEYS):
+                return (
+                    bundle["model"],
+                    np.asarray(bundle["reference_data"], dtype=np.float64),
+                    str(bundle.get("data_source", ckpt_path.name)),
+                    bundle.get("val_auc_roc"),
+                )
+        except Exception:
+            pass
+
+    model, ref = _create_and_train_clinical_surrogate()
+    return model, ref, "synthetic_reference_fallback", None
+
+
+_SURROGATE_MODEL, _REFERENCE_DATA, _SURROGATE_SOURCE, _SURROGATE_VAL_AUC = _load_or_build_clinical_surrogate()
 _TREE_EXPLAINER = shap.TreeExplainer(_SURROGATE_MODEL)
 
 
@@ -484,6 +508,8 @@ def compute_tabular_shap_values(
         "top_risk_drivers": risk_drivers[:3],
         "top_protective_factors": protective_factors[:3],
         "clinical_summary": summary_str,
+        "surrogate_source": _SURROGATE_SOURCE,
+        "surrogate_val_auc_roc": _SURROGATE_VAL_AUC,
     }
 
 

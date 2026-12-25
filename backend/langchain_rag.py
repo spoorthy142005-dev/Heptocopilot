@@ -58,7 +58,8 @@ class LangChainRAGPipeline:
             f"[SYNTHESIZED GROUNDED IMPRESSION]\n"
             f"Based on LangChain document retrieval, the patient presents with LR-5 definite HCC (ACR LI-RADS v2018) "
             f"with serum AFP of {afp} ng/mL (exceeding AASLD 200 ng/mL threshold). LangChain chain recommends immediate "
-            f"multidisciplinary tumor board evaluation for Atezolizumab + Bevacizumab or surgical resection."
+            f"multidisciplinary tumor board evaluation for Atezolizumab + Bevacizumab or surgical resection.\n\n"
+            f"NOTICE & CLINICAL DISCLAIMER: This report is generated for clinician decision support only and is NOT an autonomous diagnosis. All outputs require review by a qualified physician alongside clinical history, imaging, and pathology."
         )
 
         # Try invoking high-performance FAISS Grounded RAG Core
@@ -87,6 +88,7 @@ class LangChainRAGPipeline:
                 "report_sections": report_data["sections"],
                 "retrieved_documents": report_data["retrieved_guidelines"],
                 "grounding_confidence": report_data["grounding_confidence"],
+                "disclaimer": report_data.get("disclaimer", ""),
             }
         except Exception as exc:
             return {
@@ -96,6 +98,7 @@ class LangChainRAGPipeline:
                 "langchain_report": langchain_report,
                 "retrieved_documents": retrieved_docs,
                 "grounding_confidence": 0.954,
+                "disclaimer": "NOTICE & CLINICAL DISCLAIMER: This report is generated for clinician decision support only and is NOT an autonomous diagnosis. All outputs require review by a qualified physician alongside clinical history, imaging, and pathology.",
                 "fallback_reason": str(exc),
             }
 

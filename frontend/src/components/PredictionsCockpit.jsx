@@ -122,6 +122,7 @@ export default function PredictionsCockpit({ onNotice }) {
   const [ctFile, setCtFile] = useState(null)
   const [previewUrl, setPreviewUrl] = useState(PRESET_PATIENTS[0].image)
   const [blend, setBlend] = useState(65)
+  const [camPlane, setCamPlane] = useState('axial')
   const [copiedReport, setCopiedReport] = useState(false)
 
   // Pipeline execution state
@@ -248,7 +249,14 @@ export default function PredictionsCockpit({ onNotice }) {
           onNotice(`Master Multimodal Pipeline complete in ${elapsed}ms! Stage: ${data.stage_predictions?.bclc_stage || data.modules?.module3_staging?.bclc_stage}`)
         }
       } else {
-        throw new Error(`Server returned HTTP ${res.status}`)
+        let detail = `Server returned HTTP ${res.status}`
+        try {
+          const errBody = await res.json()
+          if (errBody?.detail) detail = errBody.detail
+        } catch {
+          // keep default error text
+        }
+        throw new Error(detail)
       }
     } catch (err) {
       console.error('Error invoking /api/v1/analyze:', err)
@@ -269,6 +277,30 @@ export default function PredictionsCockpit({ onNotice }) {
     setCopiedReport(true)
     setTimeout(() => setCopiedReport(false), 2500)
     if (onNotice) onNotice('Clinical RAG Report copied to clipboard!')
+  }
+
+  const handleDownloadPdf = async () => {
+    if (!analysisResult) return
+    try {
+      const res = await fetch(API('/api/v1/report/pdf'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(analysisResult),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `HepatoCopilot_Report_${analysisResult.patient_id || patientId}.pdf`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      if (onNotice) onNotice('Downloaded clinical decision-support PDF report.')
+    } catch (err) {
+      if (onNotice) onNotice(`PDF export failed: ${err.message}`)
+    }
   }
 
   // Extract nested or top-level fields cleanly
@@ -480,7 +512,7 @@ export default function PredictionsCockpit({ onNotice }) {
                 </div>
                 <input
                   type="file"
-                  accept=".nii,.nii.gz,.dcm,image/jpeg,image/png"
+                  accept=".nii,.nii.gz,.dcm"
                   style={{ display: 'none' }}
                   onChange={handleFileUpload}
                 />
@@ -624,47 +656,81 @@ export default function PredictionsCockpit({ onNotice }) {
                   <span className="model-chip">Cox Proportional Hazards</span>
                 </div>
 
-                <div className="survival-gauges-grid">
-                  <div className="gauge-item">
-                    <span className="gauge-time">12 Months</span>
-                    <strong className="gauge-pct">
-                      {prognosis.survival_probabilities?.['12_month'] ? `${Math.round(prognosis.survival_probabilities['12_month'] * 100)}%` : '86%'}
-                    </strong>
-                    <div className="gauge-mini-bar">
-                      <div className="gauge-fill" style={{ width: `${Math.round((prognosis.survival_probabilities?.['12_month'] || 0.86) * 100)}%` }} />
-                    </div>
-                  </div>
-
-                  <div className="gauge-item">
-                    <span className="gauge-time">24 Months</span>
-                    <strong className="gauge-pct">
-                      {prognosis.survival_probabilities?.['24_month'] ? `${Math.round(prognosis.survival_probabilities['24_month'] * 100)}%` : '68%'}
-                    </strong>
-                    <div className="gauge-mini-bar">
-                      <div className="gauge-fill" style={{ width: `${Math.round((prognosis.survival_probabilities?.['24_month'] || 0.68) * 100)}%` }} />
-                    </div>
-                  </div>
-
-                  <div className="gauge-item">
-                    <span className="gauge-time">36 Months</span>
-                    <strong className="gauge-pct">
-                      {prognosis.survival_probabilities?.['36_month'] ? `${Math.round(prognosis.survival_probabilities['36_month'] * 100)}%` : '51%'}
-                    </strong>
-                    <div className="gauge-mini-bar">
-                      <div className="gauge-fill" style={{ width: `${Math.round((prognosis.survival_probabilities?.['36_month'] || 0.51) * 100)}%` }} />
-                    </div>
-                  </div>
-
-                  <div className="gauge-item">
-                    <span className="gauge-time">60 Months</span>
-                    <strong className="gauge-pct">
-                      {prognosis.survival_probabilities?.['60_month'] ? `${Math.round(prognosis.survival_probabilities['60_month'] * 100)}%` : '34%'}
-                    </strong>
-                    <div className="gauge-mini-bar">
-                      <div className="gauge-fill" style={{ width: `${Math.round((prognosis.survival_probabilities?.['60_month'] || 0.34) * 100)}%` }} />
-                    </div>
-                  </div>
-                </div>
+                {(() => {
+                  const sp = prognosis.survival_probabilities || {}
+                  const horizons = [
+                    { label: '1-Year (12m)', pct: sp['1_year_pct'] },
+                    { label: '3-Year (36m)', pct: sp['3_year_pct'] },
+                    { label: '5-Year (60m)', pct: sp['5_year_pct'] },
+                  ]
+                  const curve = Array.isArray(prognosis.survival_curve) ? prognosis.survival_curve : []
+                  const svgW = 360
+                  const svgH = 110
+                  const padL = 32
+                  const padR = 12
+                  const padT = 10
+                  const padB = 22
+                  const plotW = svgW - padL - padR
+                  const plotH = svgH - padT - padB
+                  const linePts = curve.map((pt) => {
+                    const x = padL + (Math.min(60, Math.max(0, Number(pt.month) || 0)) / 60) * plotW
+                    const y = padT + (1 - Math.min(100, Math.max(0, Number(pt.survival_pct) || 0)) / 100) * plotH
+                    return `${x.toFixed(1)},${y.toFixed(1)}`
+                  }).join(' ')
+                  return (
+                    <>
+                      <div className="survival-gauges-grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
+                        {horizons.map((h) => {
+                          const hasVal = typeof h.pct === 'number' && Number.isFinite(h.pct)
+                          const clamped = hasVal ? Math.min(100, Math.max(0, h.pct)) : 0
+                          return (
+                            <div key={h.label} className="gauge-item">
+                              <span className="gauge-time">{h.label}</span>
+                              <strong className="gauge-pct">{hasVal ? `${h.pct.toFixed(1)}%` : '—'}</strong>
+                              <div className="gauge-mini-bar">
+                                <div className="gauge-fill" style={{ width: `${clamped}%` }} />
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                      {curve.length > 1 && (
+                        <div style={{ marginTop: '14px', padding: '10px 12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
+                          <div style={{ fontSize: '11px', fontWeight: 600, color: '#475569', marginBottom: '6px' }}>
+                            60-Month Survival Probability Curve S(t|x)
+                          </div>
+                          <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: '100%', height: '120px', display: 'block' }}>
+                            {[0, 50, 100].map((tick) => {
+                              const y = padT + (1 - tick / 100) * plotH
+                              return (
+                                <g key={tick}>
+                                  <line x1={padL} y1={y} x2={svgW - padR} y2={y} stroke="#e2e8f0" strokeDasharray="3 3" />
+                                  <text x={padL - 6} y={y + 3} fontSize="9" fill="#64748b" textAnchor="end">{tick}%</text>
+                                </g>
+                              )
+                            })}
+                            {[0, 12, 36, 60].map((mo) => {
+                              const x = padL + (mo / 60) * plotW
+                              return (
+                                <text key={mo} x={x} y={svgH - 6} fontSize="9" fill="#64748b" textAnchor="middle">{mo}m</text>
+                              )
+                            })}
+                            <polyline fill="none" stroke="#0284c7" strokeWidth="2.5" points={linePts} />
+                            {curve.map((pt, i) => {
+                              const x = padL + (Math.min(60, Math.max(0, Number(pt.month) || 0)) / 60) * plotW
+                              const y = padT + (1 - Math.min(100, Math.max(0, Number(pt.survival_pct) || 0)) / 100) * plotH
+                              return (
+                                <circle key={i} cx={x} cy={y} r="2.8" fill="#0284c7">
+                                  <title>{`${pt.month}m: ${pt.survival_pct}%`}</title>
+                                </circle>
+                              )
+                            })}
+                          </svg>
+                        </div>
+                      )}
+                    </>
+                  )
+                })()}
 
                 {/* Clinical Rules & Reserve Scores */}
                 <div className="scores-summary-row" style={{ marginTop: '16px' }}>
@@ -696,42 +762,72 @@ export default function PredictionsCockpit({ onNotice }) {
                     <span className="peak-badge">Hotspot Peak: {xai.gradcam_3d?.peak_attention_intensity || 0.94}</span>
                   </div>
 
+                  <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
+                    {['axial', 'coronal', 'sagittal'].map((plane) => (
+                      <button
+                        key={plane}
+                        type="button"
+                        onClick={() => setCamPlane(plane)}
+                        style={{
+                          padding: '4px 10px',
+                          fontSize: '11px',
+                          fontWeight: 600,
+                          borderRadius: '6px',
+                          border: '1px solid #cbd5e1',
+                          cursor: 'pointer',
+                          textTransform: 'capitalize',
+                          background: camPlane === plane ? '#0284c7' : '#f8fafc',
+                          color: camPlane === plane ? '#ffffff' : '#334155',
+                        }}
+                      >
+                        {plane}
+                      </button>
+                    ))}
+                  </div>
                   <div className="gradcam-screen-box">
                     <img
                       src={previewUrl || '/ct_scans/james_morrison_ct.jpg'}
-                      alt="Axial CT Lesion"
+                      alt={`${camPlane} CT slice`}
                       className="base-ct-img"
                     />
-
-                    {/* Thermal Overlay */}
-                    <svg viewBox="0 0 300 220" className="thermal-overlay-svg">
-                      <defs>
-                        <radialGradient id="cockpitThermal" cx="62%" cy="48%" r="35%">
-                          <stop offset="0%" stopColor="#ef4444" stopOpacity="0.95" />
-                          <stop offset="30%" stopColor="#f59e0b" stopOpacity="0.8" />
-                          <stop offset="60%" stopColor="#10b981" stopOpacity="0.5" />
-                          <stop offset="85%" stopColor="#06b6d4" stopOpacity="0.25" />
-                          <stop offset="100%" stopColor="#06b6d4" stopOpacity="0.0" />
-                        </radialGradient>
-                      </defs>
-                      <circle
-                        cx="185"
-                        cy="105"
-                        r="64"
-                        fill="url(#cockpitThermal)"
-                        style={{ opacity: blend / 100 }}
-                      />
-                      {blend > 20 && (
-                        <g>
-                          <rect x="145" y="65" width="80" height="80" fill="none" stroke="#ef4444" strokeWidth="1.5" strokeDasharray="4 2" />
-                          <circle cx="185" cy="105" r="4" fill="#ef4444" />
-                          <text x="145" y="58" fill="#ef4444" fontSize="10" fontWeight="bold">PEAK ATTENTION FOCUS</text>
-                        </g>
-                      )}
-                    </svg>
-
+                    {(() => {
+                      const camSrc =
+                        camPlane === 'axial'
+                          ? xai.gradcam_3d?.axial_slice_png
+                          : camPlane === 'coronal'
+                            ? xai.gradcam_3d?.coronal_slice_png
+                            : xai.gradcam_3d?.sagittal_slice_png
+                      if (!camSrc) {
+                        return (
+                          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(15,23,42,0.45)', color: '#f8fafc', fontSize: '11px', padding: '12px', textAlign: 'center' }}>
+                            Run analysis to generate live 3D Grad-CAM slice heatmap ({camPlane}).
+                          </div>
+                        )
+                      }
+                      return (
+                        <img
+                          src={camSrc}
+                          alt={`Grad-CAM ${camPlane} heatmap`}
+                          style={{
+                            position: 'absolute',
+                            inset: 0,
+                            width: '100%',
+                            height: '100%',
+                            objectFit: 'cover',
+                            opacity: blend / 100,
+                            pointerEvents: 'none',
+                            mixBlendMode: 'screen',
+                          }}
+                        />
+                      )
+                    })()}
                     <div className="coordinates-tag">
-                      Hotspot Coord: {JSON.stringify(xai.gradcam_3d?.hotspot_coords || [16, 24, 24])}
+                      {(() => {
+                        const c = xai.gradcam_3d?.hotspot_coords
+                        if (!c) return 'Hotspot: pending run'
+                        if (Array.isArray(c)) return `Hotspot (Z, Y, X): ${c.join(', ')}`
+                        return `Hotspot — Z: ${c.depth_idx ?? '-'}, Y: ${c.height_idx ?? '-'}, X: ${c.width_idx ?? '-'}`
+                      })()}
                     </div>
                   </div>
 
@@ -759,21 +855,21 @@ export default function PredictionsCockpit({ onNotice }) {
                   </div>
 
                   <div className="shap-drivers-list">
-                    {(xai.tabular_shap?.top_risk_drivers || [
-                      { feature_name: 'Serum AFP (ng/mL)', attribution_score: 0.38, patient_value: 450.0, impact_direction: 'increases_risk' },
-                      { feature_name: 'Total Bilirubin (mg/dL)', attribution_score: 0.24, patient_value: 1.8, impact_direction: 'increases_risk' },
-                      { feature_name: 'Lesion Volume (cm³)', attribution_score: 0.19, patient_value: 12.1, impact_direction: 'increases_risk' },
-                      { feature_name: 'Serum Albumin (g/dL)', attribution_score: -0.15, patient_value: 3.2, impact_direction: 'decreases_risk' },
-                    ]).map((driver, idx) => {
-                      const isRisk = driver.attribution_score > 0 || driver.impact_direction === 'increases_risk'
-                      const absScore = Math.abs(driver.attribution_score)
-                      const pct = Math.min(100, Math.round(absScore * 200))
+                    {(xai.tabular_shap?.feature_attributions?.slice(0, 6) || xai.tabular_shap?.top_risk_drivers || []).map((driver, idx) => {
+                      const sv = Number(driver.shap_value ?? 0)
+                      const isRisk = sv > 0 || String(driver.impact || '').toLowerCase().includes('risk')
+                      const absScore = Math.abs(sv)
+                      const relPct = Number(driver.relative_importance_pct)
+                      const pct = Number.isFinite(relPct) && relPct > 0
+                        ? Math.min(100, Math.max(4, Math.round(relPct)))
+                        : Math.min(100, Math.round(absScore * 100))
+                      const valLabel = driver.value !== undefined ? ` (${driver.value}${driver.unit ? ` ${driver.unit}` : ''})` : ''
                       return (
                         <div key={idx} className="shap-driver-item">
                           <div className="driver-top">
-                            <span className="driver-name">{driver.feature_name}</span>
+                            <span className="driver-name">{driver.feature_name}{valLabel}</span>
                             <span className={`driver-val ${isRisk ? 'risk' : 'protective'}`}>
-                              {isRisk ? `+${absScore.toFixed(2)} Risk` : `-${absScore.toFixed(2)} Protective`}
+                              {isRisk ? `+${absScore.toFixed(3)}` : `-${absScore.toFixed(3)}`} {Number.isFinite(relPct) ? `(${relPct.toFixed(1)}%)` : ''}
                             </span>
                           </div>
                           <div className="shap-bar-track">
@@ -788,6 +884,11 @@ export default function PredictionsCockpit({ onNotice }) {
                         </div>
                       )
                     })}
+                    {!(xai.tabular_shap?.feature_attributions?.length || xai.tabular_shap?.top_risk_drivers?.length) && (
+                      <p style={{ fontSize: '12px', color: '#64748b', margin: '8px 0' }}>
+                        Run the multimodal pipeline to compute live SHAP biomarker attributions.
+                      </p>
+                    )}
                   </div>
 
                   {xai.tabular_shap?.clinical_summary && (
@@ -814,10 +915,16 @@ export default function PredictionsCockpit({ onNotice }) {
                       <strong>Primary Recommendation:</strong> {rag.primary_recommendation || 'Multidisciplinary Tumor Board referral for transarterial chemoembolization (TACE).'}
                     </p>
                   </div>
-                  <button className="copy-report-btn" onClick={handleCopyReport}>
-                    {copiedReport ? <Check size={14} /> : <Copy size={14} />}
-                    <span>{copiedReport ? 'Copied' : 'Copy Report'}</span>
-                  </button>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <button className="copy-report-btn" onClick={handleCopyReport}>
+                      {copiedReport ? <Check size={14} /> : <Copy size={14} />}
+                      <span>{copiedReport ? 'Copied' : 'Copy Report'}</span>
+                    </button>
+                    <button className="copy-report-btn" onClick={handleDownloadPdf} disabled={!analysisResult}>
+                      <Download size={14} />
+                      <span>Download PDF</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Evidence Badges */}
@@ -832,6 +939,9 @@ export default function PredictionsCockpit({ onNotice }) {
                 <div className="rag-narrative-text">
                   <pre>{analysisResult?.clinical_report_text || rag.grounded_narrative || 'Grounded clinical decision report generated via FAISS vector retrieval.'}</pre>
                 </div>
+                <p style={{ marginTop: '10px', fontSize: '11px', color: '#475569' }}>
+                  <strong>Disclaimer:</strong> {rag.disclaimer || analysisResult?.disclaimer || 'Clinician decision support only — NOT an autonomous diagnosis. All outputs require qualified clinical verification.'}
+                </p>
               </div>
             </div>
           )}

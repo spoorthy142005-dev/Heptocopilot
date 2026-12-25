@@ -193,7 +193,7 @@ export default function HospitalPortalLayout({ user, onLogout }) {
                   <div className="report-icon"><BrainCircuit size={24} /></div>
                   <h2>AI & Clinical Informatics Unit</h2>
                   <p>Deployment of PyTorch ConvNeXt, Swin Transformer v2, and SHAP explainability telemetry.</p>
-                  <div className="setting-row"><span>Model Version: <strong>v2.4 Calibrated</strong></span><span className="badge-tag green">91.4% AUC-ROC</span></div>
+                  <div className="setting-row"><span>Model Version: <strong>v2.4 Prototype</strong></span><span className="badge-tag green">Target: 91.4% AUC-ROC</span></div>
                   <div className="setting-row"><span>Informatics Team: <strong>4 Engineers</strong></span><span className="badge-tag cyan">Active</span></div>
                 </div>
               </div>
@@ -369,7 +369,7 @@ export default function HospitalPortalLayout({ user, onLogout }) {
               <section className="metric-grid">
                 <div className="metric-card"><span>Total Imaging Studies</span><strong>186 CT/MRI Scans</strong><div className="metric-foot positive">PACS Synchronized</div></div>
                 <div className="metric-card"><span>LI-RADS LR-5 Lesions</span><strong>42 Cases</strong><div className="metric-foot coral">High Malignancy Risk</div></div>
-                <div className="metric-card"><span>nnU-Net 3D Segmentations</span><strong>186 Completed</strong><div className="metric-foot positive">Volumetric Accuracy: 94.2%</div></div>
+                <div className="metric-card"><span>nnU-Net 3D Segmentations</span><strong>186 Completed</strong><div className="metric-foot positive">Target Benchmark: 94.2%</div></div>
                 <div className="metric-card"><span>Active Scanners</span><strong>4 / 4 Online</strong><div className="metric-foot green">Siemens Healthineers</div></div>
               </section>
             </>
@@ -390,10 +390,10 @@ export default function HospitalPortalLayout({ user, onLogout }) {
 
               <div className="settings-grid">
                 <div className="panel setting-card">
-                  <h2>PyTorch Model Calibration</h2>
-                  <div className="setting-row"><span>ConvNeXt Classifier Accuracy</span><strong>91.4% AUC-ROC</strong></div>
-                  <div className="setting-row"><span>Swin Transformer v2 MVI Staging</span><strong>89.6% Accuracy</strong></div>
-                  <div className="setting-row"><span>nnU-Net v2 Volumetric Dice Score</span><strong>0.92 Dice Index</strong></div>
+                  <h2>Model Target Benchmarks</h2>
+                  <div className="setting-row"><span>ConvNeXt Classifier (Target Benchmark)</span><strong>91.4% AUC-ROC</strong></div>
+                  <div className="setting-row"><span>Swin Transformer v2 MVI Staging (Target Benchmark)</span><strong>89.6% Accuracy</strong></div>
+                  <div className="setting-row"><span>nnU-Net v2 Volumetric Dice (Target Benchmark)</span><strong>0.92 Dice Index</strong></div>
                 </div>
 
                 <div className="panel setting-card">

@@ -30,7 +30,7 @@ const DEPARTMENTS_DATA = [
     aiRuns: 194,
     aiLabel: '194 Runs',
     aiType: 'ConvNeXt + Swin',
-    aiAccuracy: '94.2% AUC',
+    aiAccuracy: 'Target Benchmark: 94.2% AUC',
     status: 'Optimal',
     statusTier: 'optimal',
     latency: '38ms Latency',
@@ -150,7 +150,7 @@ const DEPARTMENTS_DATA = [
     aiRuns: 484,
     aiLabel: '484 System Runs',
     aiType: 'PyTorch v2.4 Multi-Model',
-    aiAccuracy: '91.4% AUC-ROC',
+    aiAccuracy: 'Target Benchmark: 91.4% AUC-ROC',
     status: 'Optimal',
     statusTier: 'optimal',
     latency: '14ms Pipeline',
@@ -280,7 +280,7 @@ export default function DepartmentActivityTable({ onShowNotice }) {
         <div className="table-kpi-item">
           <span className="kpi-label">AI Predictions</span>
           <strong className="kpi-value text-cyan">484 AI Runs</strong>
-          <span className="kpi-sub">94.2% Fleet AUC</span>
+          <span className="kpi-sub">Target Benchmark: 94.2% AUC</span>
         </div>
         <div className="table-kpi-item">
           <span className="kpi-label">Operational Health</span>
