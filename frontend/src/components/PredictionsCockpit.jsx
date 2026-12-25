@@ -7,7 +7,36 @@ import {
   User, Database, Zap, Cpu, Award
 } from 'lucide-react'
 
-const API = (path) => `http://127.0.0.1:8000${path}`
+import { apiFetch, downloadPdfReport, parseApiError } from '../apiClient'
+
+const WEIGHTS_BADGE_META = {
+  trained: { label: 'trained', bg: 'rgba(16,185,129,0.14)', color: '#047857', border: 'rgba(16,185,129,0.35)' },
+  untrained_weights: { label: 'untrained_weights', bg: 'rgba(245,158,11,0.14)', color: '#b45309', border: 'rgba(245,158,11,0.35)' },
+  fallback_demo: { label: 'fallback_demo', bg: 'rgba(100,116,139,0.14)', color: '#334155', border: 'rgba(100,116,139,0.35)' },
+}
+
+function WeightsBadge({ status }) {
+  if (!status) return null
+  const m = WEIGHTS_BADGE_META[status] || WEIGHTS_BADGE_META.fallback_demo
+  return (
+    <span
+      style={{
+        display: 'inline-block',
+        marginTop: '4px',
+        padding: '1px 7px',
+        borderRadius: '999px',
+        fontSize: '10px',
+        fontWeight: 700,
+        letterSpacing: '0.2px',
+        background: m.bg,
+        color: m.color,
+        border: `1px solid ${m.border}`,
+      }}
+    >
+      {m.label}
+    </span>
+  )
+}
 
 const PRESET_PATIENTS = [
   {
@@ -129,6 +158,8 @@ export default function PredictionsCockpit({ onNotice }) {
   const [loading, setLoading] = useState(false)
   const [analysisResult, setAnalysisResult] = useState(null)
   const [telemetry, setTelemetry] = useState(null)
+  const [apiError, setApiError] = useState('')
+  const [healthInfo, setHealthInfo] = useState(null)
   const [activeTab, setActiveTab] = useState('overview')
 
   // Load a preset patient into inputs
@@ -174,6 +205,7 @@ export default function PredictionsCockpit({ onNotice }) {
   // Master Unified Pipeline Trigger (/api/v1/analyze)
   const runMasterPipeline = useCallback(async () => {
     setLoading(true)
+    setApiError('')
     const t0 = performance.now()
 
     try {
@@ -200,7 +232,7 @@ export default function PredictionsCockpit({ onNotice }) {
         form.append('washout', String(washout))
         form.append('ct_file', ctFile)
 
-        res = await fetch(API('/api/v1/analyze'), {
+        res = await apiFetch('/api/v1/analyze', {
           method: 'POST',
           body: form,
         })
@@ -226,7 +258,7 @@ export default function PredictionsCockpit({ onNotice }) {
           washout: Boolean(washout),
         }
 
-        res = await fetch(API('/api/v1/analyze'), {
+        res = await apiFetch('/api/v1/analyze', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -249,18 +281,21 @@ export default function PredictionsCockpit({ onNotice }) {
           onNotice(`Master Multimodal Pipeline complete in ${elapsed}ms! Stage: ${data.stage_predictions?.bclc_stage || data.modules?.module3_staging?.bclc_stage}`)
         }
       } else {
-        let detail = `Server returned HTTP ${res.status}`
-        try {
-          const errBody = await res.json()
-          if (errBody?.detail) detail = errBody.detail
-        } catch {
-          // keep default error text
-        }
-        throw new Error(detail)
+        const msg = await parseApiError(res)
+        setTelemetry({
+          latencyMs: elapsed,
+          status: `HTTP ${res.status}`,
+          timestamp: new Date().toLocaleTimeString(),
+          engine: 'FastAPI',
+          modulesRun: 0,
+        })
+        throw new Error(msg)
       }
     } catch (err) {
+      const msg = err.message || 'Failed to execute multimodal pipeline.'
+      setApiError(msg)
       console.error('Error invoking /api/v1/analyze:', err)
-      if (onNotice) onNotice(`Pipeline error: ${err.message}`)
+      if (onNotice) onNotice(`Pipeline error: ${msg}`)
     } finally {
       setLoading(false)
     }
@@ -268,6 +303,10 @@ export default function PredictionsCockpit({ onNotice }) {
 
   // Automatically trigger baseline analysis on initial mount
   useEffect(() => {
+    apiFetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d) setHealthInfo(d) })
+      .catch(() => {})
     runMasterPipeline()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -281,25 +320,22 @@ export default function PredictionsCockpit({ onNotice }) {
 
   const handleDownloadPdf = async () => {
     if (!analysisResult) return
+    setApiError('')
     try {
-      const res = await fetch(API('/api/v1/report/pdf'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(analysisResult),
-      })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const blob = await res.blob()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `HepatoCopilot_Report_${analysisResult.patient_id || patientId}.pdf`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
-      if (onNotice) onNotice('Downloaded clinical decision-support PDF report.')
+      const { filename } = await downloadPdfReport(
+        '/api/v1/report/pdf',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(analysisResult),
+        },
+        `HepatoCopilot_Report_${analysisResult.patient_id || patientId}.pdf`
+      )
+      if (onNotice) onNotice(`Downloaded clinical decision-support PDF: ${filename}`)
     } catch (err) {
-      if (onNotice) onNotice(`PDF export failed: ${err.message}`)
+      const msg = err.message || 'PDF export failed.'
+      setApiError(msg)
+      if (onNotice) onNotice(`PDF export failed: ${msg}`)
     }
   }
 
@@ -344,12 +380,44 @@ export default function PredictionsCockpit({ onNotice }) {
           </div>
           <div className="telemetry-item">
             <span className="telemetry-label"><Activity size={14} /> STATUS</span>
-            <span className="telemetry-value" style={{ color: '#10b981' }}>{telemetry?.status || 'Online'}</span>
+            <span className="telemetry-value" style={{ color: telemetry?.status?.startsWith('HTTP ') ? '#ef4444' : '#10b981' }}>{telemetry?.status || 'Online'}</span>
           </div>
+          {healthInfo && (
+            <div className="telemetry-item">
+              <span className="telemetry-label"><Database size={14} /> MODE</span>
+              <span className="telemetry-value" style={{ fontSize: '11px' }}>
+                {healthInfo.auth_mode || 'demo'} · {healthInfo.persistence_mode || 'in_memory'}
+              </span>
+            </div>
+          )}
         </div>
       </section>
 
       {/* ─── Preset Patient Quick Switch Bar ──────────────────────────────── */}
+      {apiError && (
+        <div
+          role="alert"
+          style={{
+            marginBottom: '12px',
+            padding: '10px 14px',
+            borderRadius: '10px',
+            background: 'rgba(239,68,68,0.08)',
+            border: '1px solid rgba(239,68,68,0.35)',
+            color: '#991b1b',
+            fontSize: '13px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+          }}
+        >
+          <AlertTriangle size={16} />
+          <span style={{ flex: 1 }}>{apiError}</span>
+          <button type="button" onClick={() => setApiError('')} style={{ background: 'transparent', border: 'none', color: '#991b1b', cursor: 'pointer', fontWeight: 700 }}>
+            ×
+          </button>
+        </div>
+      )}
+
       <div className="preset-patients-bar">
         <span className="preset-label"><User size={15} /> CLINICAL CASE:</span>
         <div className="preset-pills">
@@ -547,7 +615,8 @@ export default function PredictionsCockpit({ onNotice }) {
             <div className="banner-metric">
               <span className="banner-label">BCLC STAGE PREDICTION</span>
               <strong className="banner-value stage-val">{bclcStage}</strong>
-              <span className="banner-sub">Module 3 · Swin Transformer v2</span>
+              <span className="banner-sub">Module 3 · Swin BCLC Staging</span>
+              <WeightsBadge status={analysisResult?.modules?.module3_staging?.weights_status} />
             </div>
 
             <div className="banner-metric">
@@ -556,6 +625,7 @@ export default function PredictionsCockpit({ onNotice }) {
                 HR {hazardRatio}
               </strong>
               <span className="banner-sub">Module 4 · DeepSurv Late-Fusion</span>
+              <WeightsBadge status={analysisResult?.modules?.module4_prognosis?.weights_status} />
             </div>
 
             <div className="banner-metric">
@@ -568,6 +638,7 @@ export default function PredictionsCockpit({ onNotice }) {
               <span className="banner-label">3D LESION BURDEN</span>
               <strong className="banner-value volume-val">{lesionVol} cm³</strong>
               <span className="banner-sub">Module 2 · SwinUNETR Mask</span>
+              <WeightsBadge status={analysisResult?.modules?.module2_segmentation?.weights_status} />
             </div>
           </div>
 
@@ -758,7 +829,7 @@ export default function PredictionsCockpit({ onNotice }) {
                 {/* 3D Grad-CAM Slice Viewer */}
                 <div className="xai-subcard">
                   <div className="subcard-header">
-                    <h4>3D Volumetric Grad-CAM Activation</h4>
+                    <h4>3D Volumetric Grad-CAM Activation <WeightsBadge status={xai.gradcam_3d?.weights_status} /></h4>
                     <span className="peak-badge">Hotspot Peak: {xai.gradcam_3d?.peak_attention_intensity || 0.94}</span>
                   </div>
 
@@ -850,7 +921,7 @@ export default function PredictionsCockpit({ onNotice }) {
                 {/* Tabular TreeSHAP Feature Attributions */}
                 <div className="xai-subcard">
                   <div className="subcard-header">
-                    <h4>TreeSHAP Biomarker Attributions</h4>
+                    <h4>TreeSHAP Biomarker Attributions <WeightsBadge status={xai.tabular_shap?.weights_status} /></h4>
                     <span className="peak-badge">Predicted Risk: {xai.tabular_shap?.predicted_risk_pct ? `${Math.round(xai.tabular_shap.predicted_risk_pct)}%` : '78%'}</span>
                   </div>
 
@@ -933,6 +1004,16 @@ export default function PredictionsCockpit({ onNotice }) {
                   <span className="guideline-chip">EASL 2022 Clinical Practice</span>
                   <span className="guideline-chip">ACR LI-RADS v2018</span>
                   <span className="guideline-chip">BCLC 2022 Algorithm</span>
+                  {typeof rag.grounding_confidence === 'number' && (
+                    <span className="guideline-chip" style={{ background: 'rgba(16,185,129,0.12)', color: '#047857', borderColor: 'rgba(16,185,129,0.35)' }}>
+                      Grounding Confidence: {(rag.grounding_confidence * 100).toFixed(1)}%
+                    </span>
+                  )}
+                  {rag.synthesis_mode && (
+                    <span className="guideline-chip">
+                      Mode: {rag.synthesis_mode}
+                    </span>
+                  )}
                 </div>
 
                 {/* Narrative Text */}

@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Building2, LockKeyhole, Mail, Eye, EyeOff, ShieldCheck, ArrowLeft } from 'lucide-react'
+import { loginPortal } from '../../apiClient'
 
 export default function HospitalLoginPage({ onLoginSuccess, onBackToLanding }) {
   const [email, setEmail]       = useState('admin@northstar-health.org')
@@ -8,20 +9,24 @@ export default function HospitalLoginPage({ onLoginSuccess, onBackToLanding }) {
   const [rememberMe, setRememberMe] = useState(true)
   const [error, setError]       = useState('')
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault()
+    setError('')
     if (!email || !password) {
       setError('Please enter your hospital administrator email.')
       return
     }
-    // Authenticate as HOSPITAL_ADMIN
-    onLoginSuccess({
-      email,
-      name: 'Admin Sarah Jenkins',
-      role: 'HOSPITAL_ADMIN',
-      department: 'Hospital Operations & IT',
-      token: 'jwt-hospital-admin-token-99021'
-    })
+    try {
+      const user = await loginPortal({
+        email,
+        password,
+        portal: 'hospital',
+        fallbackUser: { email, name: 'Admin Sarah Jenkins', role: 'HOSPITAL_ADMIN', department: 'Hospital Operations & IT', token: 'jwt-hospital-admin-token-99021' },
+      })
+      onLoginSuccess(user)
+    } catch (err) {
+      setError(err.message || 'Sign-in failed.')
+    }
   }
 
   return (

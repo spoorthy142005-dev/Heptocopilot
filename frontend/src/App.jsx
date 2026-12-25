@@ -22,7 +22,8 @@ import LabPortalLayout from './portals/lab/LabPortalLayout'
 
 // ─── Helpers & Config ────────────────────────────────────────────────────────
 
-const API = (path) => `http://127.0.0.1:8000${path}`
+import { API_BASE, apiFetch, clearAuthToken, downloadPdfReport, parseApiError } from './apiClient'
+const API = (path) => `${API_BASE}${path}`
 
 const riskColor = (tier) =>
   tier === 'High' ? 'high' : tier === 'Moderate' ? 'moderate' : 'low'
@@ -140,7 +141,7 @@ export default function App({ initialUser, onLogout }) {
       if (tier && tier !== 'All') params.append('tier', tier)
       if (params.toString()) url += `?${params.toString()}`
 
-      const res = await fetch(url)
+      const res = await apiFetch(url)
       if (res.ok) {
         const data = await res.json()
         setPatients(data)
@@ -292,7 +293,7 @@ export default function App({ initialUser, onLogout }) {
             <span className="scan-status" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', borderColor: 'rgba(16, 185, 129, 0.4)', fontSize: '11px' }}>
               <span className="live-dot" style={{ background: '#10b981' }} /> FastAPI Backend Connected
             </span>
-            <button className="icon-button" aria-label="Notifications" onClick={() => showNotice('FastAPI backend API online (http://127.0.0.1:8000/docs)')}>
+            <button className="icon-button" aria-label="Notifications" onClick={() => showNotice(`FastAPI backend API configured (${API_BASE}/docs)`)}>
               <Bell size={18} /><i />
             </button>
             <div className="header-divider" />
@@ -928,7 +929,7 @@ function LabRiskPage({ onNotice }) {
     setLoading(true)
     setError('')
     try {
-      const res = await fetch(API('/api/patient-risk'), {
+      const res = await apiFetch('/api/patient-risk', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1131,7 +1132,7 @@ function LIRADSPage({ onNotice }) {
   const evaluate = async (updatedForm) => {
     const dataToSubmit = updatedForm || form
     try {
-      const res = await fetch(API('/api/lirads-assess'), {
+      const res = await apiFetch('/api/lirads-assess', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(dataToSubmit)
@@ -1540,7 +1541,7 @@ function DoctorConsultPage({ onNotice }) {
   const handleMobileDispatch = async () => {
     onNotice(`Dispatching mobile consultation alert to +91 ${phoneNo}…`)
     try {
-      const res = await fetch(API('/api/doctor-chat/dispatch-mobile'), {
+      const res = await apiFetch('/api/doctor-chat/dispatch-mobile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1576,7 +1577,7 @@ function DoctorConsultPage({ onNotice }) {
     setLoading(true)
 
     try {
-      const res = await fetch(API('/api/doctor-chat'), {
+      const res = await apiFetch('/api/doctor-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1977,7 +1978,7 @@ function IntakeModal({ onClose, onSuccess }) {
     e.preventDefault()
     setLoading(true)
     try {
-      const res = await fetch(API('/api/patients'), {
+      const res = await apiFetch('/api/patients', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(form)
@@ -2118,7 +2119,7 @@ function PatientModal({ patient, onClose, onNotice, onViewTimeline }) {
   const isFemale = pGender.toLowerCase() === 'female'
 
   useEffect(() => {
-    fetch(API(`/api/patient-history/${patient.id}`))
+    apiFetch(`/api/patient-history/${patient.id}`)
       .then(r => r.ok ? r.json() : null)
       .then(data => { setHistory(data); setLoading(false) })
       .catch(() => setLoading(false))
@@ -2248,13 +2249,15 @@ function ReportsPage({ onNotice }) {
   const [loading, setLoading]     = useState(false)
   const [mode, setMode]           = useState('langchain') // 'langchain' or 'standard'
   const [showGuidelines, setShowGuidelines] = useState(true)
+  const [reportError, setReportError] = useState('')
 
   const handleGenerateRAG = async () => {
     setLoading(true)
+    setReportError('')
     const endpoint = mode === 'langchain' ? '/api/langchain-rag' : '/api/rag-report'
-    onNotice(`Running ${mode === 'langchain' ? 'LangChain v0.1.0 RAG Pipeline' : 'Standard RAG Engine'} against medical knowledge base…`)
+    onNotice(`Running ${mode === 'langchain' ? 'LangChain RAG Pipeline' : 'Standard RAG Engine'} against medical knowledge base...`)
     try {
-      const res = await fetch(API(endpoint), {
+      const res = await apiFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2271,8 +2274,13 @@ function ReportsPage({ onNotice }) {
         const data = await res.json()
         setRagReport(data)
         onNotice(`${mode === 'langchain' ? 'LangChain RAG Document Chain' : 'Knowledge-Grounded RAG Report'} executed successfully!`)
+      } else {
+        const msg = await parseApiError(res)
+        setReportError(msg)
+        onNotice(`RAG error: ${msg}`)
       }
-    } catch {
+    } catch (err) {
+      setReportError(err.message || 'Unable to reach RAG backend.')
       onNotice('Generated fallback knowledge-grounded clinical report.')
     } finally {
       setLoading(false)
@@ -2318,11 +2326,16 @@ function ReportsPage({ onNotice }) {
               ✓ Grounded in AASLD 2023 & LI-RADS v2018
             </span>
             <span className="scan-status" style={{ background: 'rgba(2, 132, 199, 0.12)', color: '#0284c7', borderColor: 'rgba(186, 230, 253, 0.8)' }}>
-              Target Confidence: 94.2%
+              {typeof ragReport?.grounding_confidence === 'number' ? `Grounding Confidence: ${(ragReport.grounding_confidence * 100).toFixed(1)}%` : 'Target Confidence: 94.2%'}
             </span>
           </div>
         </div>
 
+        {reportError && (
+          <div role="alert" style={{ marginBottom: '12px', padding: '10px 14px', borderRadius: '8px', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.35)', color: '#991b1b', fontSize: '13px' }}>
+            {reportError}
+          </div>
+        )}
         <div style={{ background: '#ffffff', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '20px', fontFamily: 'monospace', fontSize: '13px', color: '#1e293b', lineHeight: '1.7', whiteSpace: 'pre-wrap', marginBottom: '20px' }}>
           {ragReport ? (ragReport.langchain_report || ragReport.grounded_narrative) : (
             `PATIENT CLINICAL SUMMARY & RAG KNOWLEDGE-GROUNDED REPORT
@@ -2356,6 +2369,7 @@ ConvNeXt-Small multi-class pathology classifier confirms Hepatocellular Carcinom
             <button
               className="primary-button"
               onClick={async () => {
+                setReportError('')
                 try {
                   const payload = ragReport || {
                     patient_id: 'MRN-88401',
@@ -2363,24 +2377,20 @@ ConvNeXt-Small multi-class pathology classifier confirms Hepatocellular Carcinom
                     metrics: { lirads_category: 'LR-5', afp: 940 },
                     clinical_report_text: 'Run LangChain RAG or Standard RAG first to export a live report.',
                   }
-                  const res = await fetch(API('/api/v1/report/pdf'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload),
-                  })
-                  if (!res.ok) throw new Error(`HTTP ${res.status}`)
-                  const blob = await res.blob()
-                  const url = URL.createObjectURL(blob)
-                  const a = document.createElement('a')
-                  a.href = url
-                  a.download = `HepatoCopilot_RAG_Report_${payload.patient_id || 'patient'}.pdf`
-                  document.body.appendChild(a)
-                  a.click()
-                  a.remove()
-                  URL.revokeObjectURL(url)
-                  onNotice('Grounded Clinical Report PDF downloaded.')
+                  const { filename } = await downloadPdfReport(
+                    '/api/v1/report/pdf',
+                    {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify(payload),
+                    },
+                    `HepatoCopilot_RAG_Report_${payload.patient_id || 'patient'}.pdf`
+                  )
+                  onNotice(`Grounded Clinical Report PDF downloaded: ${filename}`)
                 } catch (err) {
-                  onNotice(`PDF export failed: ${err.message}`)
+                  const msg = err.message || 'PDF export failed.'
+                  setReportError(msg)
+                  onNotice(`PDF export failed: ${msg}`)
                 }
               }}
             >

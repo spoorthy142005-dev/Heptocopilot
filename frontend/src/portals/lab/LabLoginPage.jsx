@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { FlaskConical, LockKeyhole, Mail, Eye, EyeOff, ShieldCheck, ArrowLeft } from 'lucide-react'
+import { loginPortal } from '../../apiClient'
 
 export default function LabLoginPage({ onLoginSuccess, onBackToLanding }) {
   const [email, setEmail]       = useState('lab.tech@northstar-health.org')
@@ -8,20 +9,24 @@ export default function LabLoginPage({ onLoginSuccess, onBackToLanding }) {
   const [rememberMe, setRememberMe] = useState(true)
   const [error, setError]       = useState('')
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault()
+    setError('')
     if (!email || !password) {
       setError('Please enter your laboratory credentials.')
       return
     }
-    // Authenticate as LAB_ADMIN / LAB_TECHNICIAN
-    onLoginSuccess({
-      email,
-      name: 'Tech Alex Mercer',
-      role: 'LAB_ADMIN',
-      department: 'Clinical Pathology Laboratory',
-      token: 'jwt-lab-admin-token-77104'
-    })
+    try {
+      const user = await loginPortal({
+        email,
+        password,
+        portal: 'lab',
+        fallbackUser: { email, name: 'Tech Alex Mercer', role: 'LAB_ADMIN', department: 'Clinical Pathology Laboratory', token: 'jwt-lab-admin-token-77104' },
+      })
+      onLoginSuccess(user)
+    } catch (err) {
+      setError(err.message || 'Sign-in failed.')
+    }
   }
 
   return (

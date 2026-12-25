@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Stethoscope, LockKeyhole, Mail, Eye, EyeOff, ShieldCheck, ArrowLeft } from 'lucide-react'
+import { loginPortal } from '../../apiClient'
 
 export default function DoctorLoginPage({ onLoginSuccess, onBackToLanding }) {
   const [email, setEmail]       = useState('dr.chen@northstar-health.org')
@@ -8,20 +9,24 @@ export default function DoctorLoginPage({ onLoginSuccess, onBackToLanding }) {
   const [rememberMe, setRememberMe] = useState(true)
   const [error, setError]       = useState('')
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault()
+    setError('')
     if (!email || !password) {
       setError('Please enter your clinical email or Doctor ID.')
       return
     }
-    // Authenticate as DOCTOR
-    onLoginSuccess({
-      email,
-      name: 'Dr. Riley Chen',
-      role: 'DOCTOR',
-      department: 'Hepatology & Oncology',
-      token: 'jwt-doctor-token-88401'
-    })
+    try {
+      const user = await loginPortal({
+        email,
+        password,
+        portal: 'doctor',
+        fallbackUser: { email, name: 'Dr. Riley Chen', role: 'DOCTOR', department: 'Hepatology & Oncology', token: 'jwt-doctor-token-88401' },
+      })
+      onLoginSuccess(user)
+    } catch (err) {
+      setError(err.message || 'Sign-in failed.')
+    }
   }
 
   return (

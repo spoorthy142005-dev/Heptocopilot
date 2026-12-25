@@ -7,7 +7,7 @@ import {
   GitCompare, LineChart, FileSpreadsheet, Check, ChevronDown
 } from 'lucide-react'
 
-const API = (path) => `http://127.0.0.1:8000${path}`
+import { apiFetch, downloadPdfReport, parseApiError } from '../apiClient'
 
 const CATEGORIES = [
   { key: 'all', label: 'All Events', color: '#00f2fe', icon: CalendarDays },
@@ -62,15 +62,15 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
     setLoading(true)
     setError('')
     try {
-      let url = API(`/api/patients/${patientId}/timeline`)
+      let url = `/api/patients/${patientId}/timeline`
       const params = new URLSearchParams()
       if (searchQuery) params.append('q', searchQuery)
       if (selectedCategory !== 'all') params.append('category', selectedCategory)
       if (selectedDoctor !== 'all') params.append('doctor', selectedDoctor)
       if (params.toString()) url += `?${params.toString()}`
 
-      const res = await fetch(url)
-      if (!res.ok) throw new Error(`HTTP error ${res.status}`)
+      const res = await apiFetch(url)
+      if (!res.ok) throw new Error(await parseApiError(res))
       const result = await res.json()
       setData(result)
       
@@ -182,7 +182,7 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
     if (!newNoteText.trim()) return
     setSubmittingNote(true)
     try {
-      const res = await fetch(API(`/api/patients/${patientId}/notes`), {
+      const res = await apiFetch(`/api/patients/${patientId}/notes`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -191,7 +191,7 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
           category: 'doctor_note'
         })
       })
-      if (!res.ok) throw new Error('Failed to save clinical note')
+      if (!res.ok) throw new Error(await parseApiError(res))
       setNewNoteText('')
       setAddNoteOpen(false)
       if (onNotice) onNotice('Clinical note signed and added to timeline')
@@ -204,9 +204,14 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
   }
 
   // PDF Export Handler
-  const handleExportPDF = () => {
-    window.open(API(`/api/patients/${patientId}/timeline/pdf`), '_blank')
-    if (onNotice) onNotice('Generating clinical PDF report...')
+  const handleExportPDF = async () => {
+    try {
+      const { filename } = await downloadPdfReport(`/api/patients/${patientId}/timeline/pdf`, { method: 'GET' }, `HepatoCopilot_Timeline_${patientId}.pdf`)
+      if (onNotice) onNotice(`Downloaded timeline PDF: ${filename}`)
+    } catch (err) {
+      setError(err.message || 'Failed to export timeline PDF')
+      if (onNotice) onNotice(`PDF export failed: ${err.message}`)
+    }
   }
 
   const toggleBiomarker = (key) => {
