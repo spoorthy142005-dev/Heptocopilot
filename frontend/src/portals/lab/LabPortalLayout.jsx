@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { API_BASE } from '../../apiClient'
 import {
   FlaskConical, ClipboardList, CheckCircle2, Clock, AlertTriangle, FileText,
   Upload, Sparkles, ShieldCheck, Settings, Bell, Menu, User, LogOut, Search, RefreshCw,
@@ -550,7 +551,7 @@ export default function LabPortalLayout({ user, onLogout }) {
               <div className="settings-grid">
                 <div className="panel setting-card">
                   <h2>LIMS Network Settings</h2>
-                  <div className="setting-row"><span>LIMS Auto-Analyzer Feed</span><span className="badge-tag green">Connected (127.0.0.1:8000)</span></div>
+                  <div className="setting-row"><span>LIMS Auto-Analyzer Feed</span><span className="badge-tag green">Configured ({API_BASE})</span></div>
                   <div className="setting-row"><span>Auto-Sync Interval</span><strong>5 Minutes</strong></div>
                 </div>
 

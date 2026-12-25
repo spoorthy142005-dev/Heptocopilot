@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import SubsystemPerformanceCard from '../../components/SubsystemPerformanceCard'
 import DepartmentActivityTable from './DepartmentActivityTable'
+import { API_BASE } from '../../apiClient'
 import {
   Building2, Users, Stethoscope, FlaskConical, Layers, BrainCircuit,
   BarChart2, FileText, ShieldAlert, Settings, Bell, Menu, User, LogOut,
@@ -611,7 +612,7 @@ export default function HospitalPortalLayout({ user, onLogout }) {
               <div className="settings-grid">
                 <div className="panel setting-card">
                   <h2>Backend Service Integration</h2>
-                  <div className="setting-row"><span>FastAPI Server Endpoint</span><strong>http://127.0.0.1:8000</strong></div>
+                  <div className="setting-row"><span>FastAPI Server Endpoint</span><strong>{API_BASE}</strong></div>
                   <div className="setting-row"><span>JWT Authentication Mode</span><span className="badge-tag green">Strict RBAC</span></div>
                   <div className="setting-row"><span>PostgreSQL Connection Pool</span><span className="badge-tag green">Active (20 conns)</span></div>
                 </div>
