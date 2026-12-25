@@ -2,8 +2,8 @@
 
 Loads tabular clinical metadata (e.g., `data_cache/tcga_lihc_clinical.csv`) and optional
 gene-expression / mutation tables (`data_cache/tcga_lihc_genomics.tsv` or CSV) without
-requiring them to be present at startup. Reports explicit availability flags so API
-responses never fabricate genomic signals.
+requiring them to be present at startup. Reports explicit availability flags and
+informative-missingness indicators so API responses never fabricate genomic signals.
 """
 
 from __future__ import annotations
@@ -24,6 +24,56 @@ DEFAULT_GENOMIC_TSV = _ROOT / "data_cache" / "tcga_lihc_genomics.tsv"
 KEY_HCC_GENES: Tuple[str, ...] = (
     "TP53", "CTNNB1", "TERT", "AXIN1", "ARID1A", "ALB", "AFP", "GPC3",
 )
+
+MISSING_TOKENS = ("", "?", "na", "n/a", "nan", "none", "null")
+
+
+def is_missing_value(val: Any) -> bool:
+    """Return True when a tabular clinical field represents missing/unknown data."""
+    if val is None:
+        return True
+    return str(val).strip().lower() in MISSING_TOKENS
+
+
+def normalize_platelet_units(raw_value: Any) -> Tuple[Optional[float], Dict[str, int]]:
+    """Normalize platelet count to 10^3/uL and return explicit scaling/outlier flags.
+
+    Rule (verified on UCI HCC col 34):
+      - Missing -> (None, {'platelets_missing': 1, 'platelets_scaled_from_abs': 0, 'platelets_low_outlier_lt_10': 0})
+      - value > 1000.0 -> divide by 1000.0 (cells/uL -> 10^3/uL)
+      - normalized value < 10.0 -> flagged via `platelets_low_outlier_lt_10: 1`
+    """
+    if is_missing_value(raw_value):
+        return None, {
+            "platelets_missing": 1,
+            "platelets_scaled_from_abs": 0,
+            "platelets_low_outlier_lt_10": 0,
+        }
+    v = float(str(raw_value).strip())
+    scaled = 0
+    if v > 1000.0:
+        v = v / 1000.0
+        scaled = 1
+    return round(v, 3), {
+        "platelets_missing": 0,
+        "platelets_scaled_from_abs": scaled,
+        "platelets_low_outlier_lt_10": 1 if v < 10.0 else 0,
+    }
+
+
+def extract_missingness_indicators(record: Dict[str, Any]) -> Dict[str, int]:
+    """Emit explicit binary indicator flags for informative-missingness clinical fields."""
+    _, plt_flags = normalize_platelet_units(record.get("platelets"))
+    return {
+        "hbsag_missing": int(is_missing_value(record.get("hbsag", record.get("hbv_positive")))),
+        "hcvab_missing": int(is_missing_value(record.get("hcvab", record.get("hcv_positive")))),
+        "ajcc_stage_missing": int(is_missing_value(record.get("ajcc_stage"))),
+        "tumor_grade_missing": int(is_missing_value(record.get("tumor_grade"))),
+        "gender_missing": int(is_missing_value(record.get("gender", record.get("sex_at_birth")))),
+        "duration_missing": int(is_missing_value(record.get("duration_months"))),
+        "afp_missing": int(is_missing_value(record.get("afp"))),
+        **plt_flags,
+    }
 
 
 def load_clinical_table(path: Optional[Path] = None) -> Tuple[List[Dict[str, Any]], str]:
@@ -60,6 +110,7 @@ def load_genomic_profile(
         arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
         return {
             "genomic_available": True,
+            "genomic_missing": 0,
             "source": "inline_request",
             "gene_names": list(KEY_HCC_GENES),
             "vector": arr.tolist(),
@@ -79,12 +130,13 @@ def load_genomic_profile(
                     for g in KEY_HCC_GENES:
                         raw = row.get(g)
                         try:
-                            val = float(raw) if raw not in (None, "", "NA") else 0.0
+                            val = float(raw) if not is_missing_value(raw) else 0.0
                         except ValueError:
                             val = 0.0
                         vec.append(math.log1p(max(0.0, val)) if val > 10.0 else val)
                     return {
                         "genomic_available": True,
+                        "genomic_missing": 0,
                         "source": str(target.name),
                         "gene_names": list(KEY_HCC_GENES),
                         "vector": vec,
@@ -94,6 +146,7 @@ def load_genomic_profile(
 
     return {
         "genomic_available": False,
+        "genomic_missing": 1,
         "source": "unavailable",
         "gene_names": list(KEY_HCC_GENES),
         "vector": [0.0] * len(KEY_HCC_GENES),
@@ -103,4 +156,3 @@ def load_genomic_profile(
             "`data_cache/tcga_lihc_genomics.tsv` or pass `genomic_features` inline."
         ),
     }
-

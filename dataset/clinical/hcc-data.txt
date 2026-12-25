@@ -1,1 +1,4 @@
-c:\Users\SACHIN\OneDrive\Documents\hcc+survival (2)\hcc-survival\hcc-data.txt
+# Canonical copy lives in ignored `data_cache/uci_hcc/hcc-data.txt` (do NOT commit raw data).
+# Fetch/refresh via:  python scripts/fetch_datasets.py
+# Audit splits via:   python scripts/prepare_and_audit_data.py
+# Source: UCI Machine Learning Repository — HCC Survival Dataset (ID 423, 165 rows x 50 cols).

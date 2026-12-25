@@ -25,7 +25,13 @@ import numpy as np
 from sklearn.model_selection import train_test_split
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in __import__("sys").path:
+    __import__("sys").path.insert(0, str(ROOT))
+
+from backend.genomic_loader import extract_missingness_indicators, normalize_platelet_units
+
 CACHE_DIR = ROOT / "data_cache"
+PREPARED_DIR = CACHE_DIR / "prepared"
 TCGA_CSV = CACHE_DIR / "tcga_lihc_clinical.csv"
 UCI_DATA = CACHE_DIR / "uci_hcc" / "hcc-data.txt"
 SPLITS_OUT = CACHE_DIR / "splits_audit.json"
@@ -225,10 +231,41 @@ def audit_tcga(csv_path: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         },
         "notes": [],
     }
+    PREPARED_DIR.mkdir(parents=True, exist_ok=True)
+    ind_rows = []
+    ind_totals: Counter = Counter()
+    for r in rows:
+        ind = extract_missingness_indicators(r)
+        for k in ("ajcc_stage_missing", "tumor_grade_missing", "gender_missing", "duration_missing"):
+            ind_totals[k] += ind[k]
+        ind_rows.append({
+            "case_id": r.get("case_id", ""),
+            "age": r.get("age", ""),
+            "gender": r.get("gender", ""),
+            "event": r.get("event", ""),
+            "duration_months": r.get("duration_months", ""),
+            "ajcc_stage": r.get("ajcc_stage", ""),
+            "tumor_grade": r.get("tumor_grade", ""),
+            "ajcc_stage_missing": ind["ajcc_stage_missing"],
+            "tumor_grade_missing": ind["tumor_grade_missing"],
+            "gender_missing": ind["gender_missing"],
+            "duration_missing": ind["duration_missing"],
+        })
+    tcga_ind_path = PREPARED_DIR / "tcga_lihc_indicators.csv"
+    with tcga_ind_path.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(ind_rows[0].keys()))
+        w.writeheader()
+        w.writerows(ind_rows)
+
+    bias_summary["missingness_indicators"] = {
+        "prepared_csv": str(tcga_ind_path.relative_to(ROOT)),
+        "indicator_counts": dict(ind_totals),
+    }
+
     if missingness.get("gender", {}).get("missing_pct", 0.0) == 100.0:
         bias_summary["notes"].append(
             "All TCGA-LIHC gender values are empty in the downloaded GDC query response "
-            "(likely requires querying demographic.sex on newer GDC schema)."
+            "(query demographic.sex_at_birth via scripts/fetch_datasets.py)."
         )
 
     return splits_summary, bias_summary
@@ -368,6 +405,46 @@ def audit_uci_hcc(data_path: Path) -> Tuple[Dict[str, Any], Dict[str, Any]]:
             f"{low_outlier_lt_10k} UCI HCC platelet values are <10 (10^3/uL) after normalization — "
             "verify raw unit convention (e.g., decimal-shifted G/L entries like 1.71) before clinical modeling."
         )
+
+    PREPARED_DIR.mkdir(parents=True, exist_ok=True)
+    u_ind_rows = []
+    u_ind_totals: Counter = Counter()
+    for i, r in enumerate(rows):
+        rec = {
+            "hbsag": r[UCI_COLS["hbsag"]] if len(r) > UCI_COLS["hbsag"] else "",
+            "hcvab": r[UCI_COLS["hcvab"]] if len(r) > UCI_COLS["hcvab"] else "",
+            "afp": r[UCI_COLS["afp"]] if len(r) > UCI_COLS["afp"] else "",
+            "platelets": r[UCI_COLS["platelets"]] if len(r) > UCI_COLS["platelets"] else "",
+        }
+        plt_norm, plt_flags = normalize_platelet_units(rec["platelets"])
+        ind = extract_missingness_indicators(rec)
+        for k in ("hbsag_missing", "hcvab_missing", "afp_missing", "platelets_missing", "platelets_scaled_from_abs", "platelets_low_outlier_lt_10"):
+            u_ind_totals[k] += ind[k]
+        u_ind_rows.append({
+            "row_id": f"UCI-ROW-{i:03d}",
+            "survival_1yr_raw": r[UCI_COLS["survival_1yr"]].strip() if len(r) > UCI_COLS["survival_1yr"] else "",
+            "age": r[UCI_COLS["age"]].strip() if len(r) > UCI_COLS["age"] else "",
+            "gender": r[UCI_COLS["gender"]].strip() if len(r) > UCI_COLS["gender"] else "",
+            "cirrhosis": r[UCI_COLS["cirrhosis"]].strip() if len(r) > UCI_COLS["cirrhosis"] else "",
+            "platelets_normalized_10e3_per_uL": "" if plt_norm is None else plt_norm,
+            "hbsag_missing": ind["hbsag_missing"],
+            "hcvab_missing": ind["hcvab_missing"],
+            "afp_missing": ind["afp_missing"],
+            "platelets_missing": plt_flags["platelets_missing"],
+            "platelets_scaled_from_abs": plt_flags["platelets_scaled_from_abs"],
+            "platelets_low_outlier_lt_10": plt_flags["platelets_low_outlier_lt_10"],
+        })
+    uci_ind_path = PREPARED_DIR / "uci_hcc_indicators.csv"
+    with uci_ind_path.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(u_ind_rows[0].keys()))
+        w.writeheader()
+        w.writerows(u_ind_rows)
+
+    bias_summary["missingness_indicators"] = {
+        "prepared_csv": str(uci_ind_path.relative_to(ROOT)),
+        "indicator_counts": dict(u_ind_totals),
+        "platelet_rule": "value > 1000.0 -> divide by 1000.0 (cells/uL to 10^3/uL)",
+    }
 
     return splits_summary, bias_summary
 

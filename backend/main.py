@@ -35,6 +35,9 @@ from backend.rag_engine import generate_rag_report
 from backend.rag_engine_faiss import GroundedClinicalRAGChain, DEFAULT_VECTORSTORE_DIR
 from backend.genomic_loader import load_genomic_profile
 from backend.report_pdf import generate_analysis_report_pdf
+from backend.persistence import build_optional_store
+import hashlib
+import hmac
 import fastapi as _fastapi_pkg
 
 app = FastAPI(
@@ -46,7 +49,12 @@ app = FastAPI(
 # Allow Vite dev server origin during development
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:4173", "http://127.0.0.1:5173", "http://127.0.0.1:4173"],
+    allow_origins=[
+        o.strip() for o in os.getenv(
+            "CORS_ORIGINS",
+            "http://localhost:5173,http://localhost:4173,http://127.0.0.1:5173,http://127.0.0.1:4173",
+        ).split(",") if o.strip()
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -79,6 +87,8 @@ def api_health_check():
         ],
         "torch_version": torch.__version__,
         "cuda_available": bool(torch.cuda.is_available()),
+        "auth_mode": os.getenv("HEPATOCOPILOT_AUTH_MODE", "demo").strip().lower(),
+        "persistence_mode": "sqlite" if _STATE_STORE is not None else "in_memory",
         "checkpoint_present": CHECKPOINT.exists(),
         "checkpoints": {
             "convnext": CHECKPOINT.exists(),
@@ -90,15 +100,87 @@ def api_health_check():
     }
 
 
+def _issue_access_token(portal: str, user_id: str, email: str, default_demo_token: str) -> tuple[str, str]:
+    """Return signed HMAC token when HEPATOCOPILOT_JWT_SECRET is set, else explicit demo token."""
+    secret = os.getenv("HEPATOCOPILOT_JWT_SECRET", "").strip()
+    if not secret:
+        return default_demo_token, "demo"
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"sub": user_id, "portal": portal, "email": email, "iat": int(datetime.now().timestamp())}).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    sig = base64.urlsafe_b64encode(
+        hmac.new(secret.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
+    ).decode("ascii").rstrip("=")
+    return f"hc.{payload}.{sig}", "hmac_signed"
+
+
+def _verify_access_token(auth_header: Optional[str]) -> Optional[dict]:
+    """Verify HMAC-SHA256 signed `Bearer hc.<payload>.<sig>` token."""
+    secret = os.getenv("HEPATOCOPILOT_JWT_SECRET", "").strip()
+    if not secret or not auth_header or not auth_header.startswith("Bearer "):
+        return None
+    token = auth_header[len("Bearer "):].strip()
+    parts = token.split(".")
+    if len(parts) != 3 or parts[0] != "hc":
+        return None
+    payload_b64, sig_b64 = parts[1], parts[2]
+    expected_sig = base64.urlsafe_b64encode(
+        hmac.new(secret.encode("utf-8"), payload_b64.encode("ascii"), hashlib.sha256).digest()
+    ).decode("ascii").rstrip("=")
+    if not hmac.compare_digest(sig_b64, expected_sig):
+        return None
+    try:
+        padded = payload_b64 + "=" * (-len(payload_b64) % 4)
+        return json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except Exception:
+        return None
+
+
+_PUBLIC_PATHS = {
+    "/", "/api/health", "/api/v1/health", "/api/v1/auth/login",
+    "/docs", "/redoc", "/openapi.json", "/favicon.ico",
+}
+
+
+@app.middleware("http")
+async def strict_auth_middleware(request: Request, call_next):
+    """Enforce signed Bearer token checks on clinical/report routes when HEPATOCOPILOT_AUTH_MODE=strict."""
+    if os.getenv("HEPATOCOPILOT_AUTH_MODE", "demo").strip().lower() == "strict":
+        path = request.url.path
+        if request.method != "OPTIONS" and path.startswith("/api/") and path not in _PUBLIC_PATHS:
+            from fastapi.responses import JSONResponse
+            claims = _verify_access_token(request.headers.get("authorization"))
+            if claims is None:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Valid Bearer token required in strict auth mode."},
+                )
+            request.state.auth_claims = claims
+    return await call_next(request)
+
+
 @app.post("/api/v1/auth/login")
 def auth_login(req: LoginRequest):
-    """Unified Multi-Role Authentication Endpoint for Doctor, Hospital, and Lab Portals."""
+    """Unified Multi-Role Authentication Endpoint (demo fallback or env-gated strict mode)."""
     portal = (req.portal or "doctor").lower()
+    auth_mode = os.getenv("HEPATOCOPILOT_AUTH_MODE", "demo").strip().lower()
+    expected_pw_map = {
+        "doctor": os.getenv("HEPATOCOPILOT_DOCTOR_PASSWORD", ""),
+        "hospital": os.getenv("HEPATOCOPILOT_HOSPITAL_PASSWORD", ""),
+        "lab": os.getenv("HEPATOCOPILOT_LAB_PASSWORD", ""),
+    }
+    if auth_mode == "strict":
+        expected = expected_pw_map.get(portal, "")
+        if not expected or not hmac.compare_digest(req.password or "", expected):
+            raise HTTPException(status_code=401, detail="Invalid credentials for portal (strict auth mode).")
 
     if portal == "doctor":
+        token, token_mode = _issue_access_token("doctor", "DOC-88401", req.email, "jwt-doctor-token-88401")
         return {
             "status": "authenticated",
-            "access_token": "jwt-doctor-token-88401",
+            "auth_mode": auth_mode,
+            "token_mode": token_mode,
+            "access_token": token,
             "token_type": "bearer",
             "user": {
                 "id": "DOC-88401",
@@ -112,7 +194,9 @@ def auth_login(req: LoginRequest):
     elif portal == "hospital":
         return {
             "status": "authenticated",
-            "access_token": "jwt-hospital-admin-token-99021",
+            "auth_mode": auth_mode,
+            "token_mode": "hmac_signed" if os.getenv("HEPATOCOPILOT_JWT_SECRET", "").strip() else "demo",
+            "access_token": _issue_access_token("hospital", "HOSP-99021", req.email, "jwt-hospital-admin-token-99021")[0],
             "token_type": "bearer",
             "user": {
                 "id": "HOSP-99021",
@@ -126,7 +210,9 @@ def auth_login(req: LoginRequest):
     elif portal == "lab":
         return {
             "status": "authenticated",
-            "access_token": "jwt-lab-admin-token-77104",
+            "auth_mode": auth_mode,
+            "token_mode": "hmac_signed" if os.getenv("HEPATOCOPILOT_JWT_SECRET", "").strip() else "demo",
+            "access_token": _issue_access_token("lab", "LAB-77104", req.email, "jwt-lab-admin-token-77104")[0],
             "token_type": "bearer",
             "user": {
                 "id": "LAB-77104",
@@ -578,7 +664,6 @@ def create_patient(body: NewPatientRequest) -> dict:
         "mrn": f"MRN-{random.randint(10000, 99999)}",
         "notes": [body.clinical_notes] if body.clinical_notes else ["New patient intake logged."]
     }
-    
     # Generate random historical baseline trend up to current score
     baseline = max(0.05, round(hcc_prob * 0.6, 2))
     trend = [round(baseline + (hcc_prob - baseline) * (i / 6.0), 4) for i in range(7)]
@@ -587,6 +672,8 @@ def create_patient(body: NewPatientRequest) -> dict:
     
     _TREND_SEEDS[pid] = trend
     _AFP_SEEDS[pid] = afp_trend
+    if _STATE_STORE is not None:
+        _STATE_STORE.save_patient(pid, _DEMO_PATIENTS[pid], trend=trend, afp=afp_trend)
 
     return {
         "status": "success",
@@ -1063,6 +1150,10 @@ def add_patient_note(patient_id: str, body: NoteRequest) -> dict:
         if "notes" not in _DEMO_PATIENTS[patient_id]:
             _DEMO_PATIENTS[patient_id]["notes"] = []
         _DEMO_PATIENTS[patient_id]["notes"].append(f"[{now_str}] {author}: {note_text}")
+        if _STATE_STORE is not None:
+            _STATE_STORE.save_patient(patient_id, _DEMO_PATIENTS[patient_id])
+    if _STATE_STORE is not None:
+        _STATE_STORE.save_timeline_event(patient_id, new_event)
 
     return {
         "status": "success",
@@ -1333,6 +1424,21 @@ def _get_real_swin_models():
 
 
 _ORCHESTRATOR_RAG: Optional[GroundedClinicalRAGChain] = None
+_STATE_STORE = build_optional_store()
+if _STATE_STORE is not None:
+    _loaded = _STATE_STORE.load_patients()
+    _DEMO_PATIENTS.update(_loaded["patients"])
+    _TREND_SEEDS.update(_loaded["trends"])
+    _AFP_SEEDS.update(_loaded["afps"])
+    for _pid, _evts in _STATE_STORE.load_timeline_events().items():
+        if _pid in _LONGITUDINAL_TIMELINE_DB:
+            _existing_ids = {e.get("id") for e in _LONGITUDINAL_TIMELINE_DB[_pid]["events"]}
+            for _ev in _evts:
+                if _ev.get("id") not in _existing_ids:
+                    _LONGITUDINAL_TIMELINE_DB[_pid]["events"].insert(0, _ev)
+            _LONGITUDINAL_TIMELINE_DB[_pid]["summary"]["total_events"] = len(_LONGITUDINAL_TIMELINE_DB[_pid]["events"])
+        else:
+            _LONGITUDINAL_TIMELINE_DB[_pid] = {"summary": {"total_events": len(_evts)}, "events": _evts}
 
 
 def _get_rag_chain() -> GroundedClinicalRAGChain:
@@ -1386,7 +1492,10 @@ def execute_multimodal_analysis(
     """Sequentially executes Modules 1 through 6 across multimodal patient data."""
     # 1. Module 1: 3D Preprocessing
     if uploaded_volume_path and Path(uploaded_volume_path).exists():
-        ct_tensor = preprocess_3d_ct(uploaded_volume_path)
+        try:
+            ct_tensor = preprocess_3d_ct(uploaded_volume_path)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid or unreadable 3D CT volume: {exc}")
     else:
         d, h, w = 32, 48, 48
         ct_tensor = torch.randn(1, 1, d, h, w, dtype=torch.float32) * 0.1
@@ -1559,6 +1668,8 @@ def execute_multimodal_analysis(
             "events": []
         }
     _LONGITUDINAL_TIMELINE_DB[patient_id]["events"].insert(0, new_timeline_event)
+    if _STATE_STORE is not None:
+        _STATE_STORE.save_timeline_event(patient_id, new_timeline_event)
     _LONGITUDINAL_TIMELINE_DB[patient_id]["summary"]["total_events"] = len(_LONGITUDINAL_TIMELINE_DB[patient_id]["events"])
 
     return {
@@ -1662,6 +1773,7 @@ def execute_multimodal_analysis(
             "module5_xai": {
                 "status": "completed",
                 "gradcam_3d": {
+                    "weights_status": stage_weights_status,
                     "peak_attention_intensity": ortho_slices["peak_attention_intensity"],
                     "hotspot_coords": ortho_slices["hotspot_coords"],
                     "axial_slice_dim": list(ortho_slices["axial_slice"].shape),
@@ -1672,6 +1784,7 @@ def execute_multimodal_analysis(
                     "sagittal_slice_png": _encode_gradcam_slice_png(ortho_slices["sagittal_slice"]),
                 },
                 "tabular_shap": {
+                    "weights_status": "trained" if shap_result.get("surrogate_source", "synthetic_reference_fallback") != "synthetic_reference_fallback" else "fallback_demo",
                     "base_value": shap_result["base_value"],
                     "predicted_risk_pct": shap_result["predicted_risk_pct"],
                     "feature_attributions": shap_result["feature_attributions"],
@@ -1700,6 +1813,7 @@ def execute_multimodal_analysis(
                 "grounded_narrative": clinical_report_text,
                 "retrieved_guidelines": rag_output.get("retrieved_guidelines", []),
                 "grounding_status": "Grounded via AASLD/EASL/NCCN FAISS Vector Store",
+                "grounding_confidence": rag_output.get("grounding_confidence"),
                 "synthesis_mode": rag_output.get("synthesis_mode", "template_fallback"),
                 "llm_model": rag_output.get("llm_model"),
                 "embeddings_backend": rag_output.get("embeddings_backend", "unknown"),
@@ -1774,6 +1888,7 @@ async def analyze_patient_multimodal(request: Request) -> dict:
             washout=parse_bool(form.get("washout"), True),
             enhancing_capsule=parse_bool(form.get("enhancing_capsule"), False),
             threshold_growth=parse_bool(form.get("threshold_growth"), False),
+            fast_mode=parse_bool(form.get("fast_mode"), True),
         )
 
     try:
@@ -1799,6 +1914,13 @@ async def analyze_patient_with_uploaded_ct(
     creatinine: Optional[float] = 1.0,
     cirrhosis: Optional[bool] = False,
     lesion_diameter_mm: Optional[float] = 24.5,
+    gender: Optional[str] = "Male",
+    mrn: Optional[str] = "MRN-88401",
+    arterial_hyperenhancement: Optional[bool] = True,
+    washout: Optional[bool] = True,
+    enhancing_capsule: Optional[bool] = False,
+    threshold_growth: Optional[bool] = False,
+    fast_mode: Optional[bool] = True,
 ) -> dict:
     """Accepts uploaded volumetric CT (NIfTI / DICOM) and runs end-to-end multimodal pipeline."""
     suffix = _extract_ct_suffix(ct_scan.filename or "")
@@ -1826,6 +1948,13 @@ async def analyze_patient_with_uploaded_ct(
             creatinine=creatinine,
             cirrhosis=cirrhosis,
             lesion_diameter_mm=lesion_diameter_mm,
+            gender=gender,
+            mrn=mrn,
+            arterial_hyperenhancement=arterial_hyperenhancement,
+            washout=washout,
+            enhancing_capsule=enhancing_capsule,
+            threshold_growth=threshold_growth,
+            fast_mode=fast_mode,
         )
         return execute_multimodal_analysis(req, uploaded_volume_path=tmp_path)
     finally:
