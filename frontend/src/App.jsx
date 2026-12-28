@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import {
   Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bell, BrainCircuit,
-  Building2, CalendarDays, CheckCircle2, ChevronDown, CircleHelp, ClipboardList,
+  Building2, CalendarDays, CheckCircle2, ChevronDown, LogOut, CircleHelp, ClipboardList,
   Cross, Eye, EyeOff, FileText, FlaskConical, LayoutDashboard, LockKeyhole,
   Mail, Menu, Microscope, MoreHorizontal, Plus, Search, Settings, ShieldCheck,
   SlidersHorizontal, Stethoscope, TrendingUp, Upload, Users, User, X, Layers, Target,
   Printer, Download, Info, RefreshCw, BarChart2, ShieldAlert, Sparkles,
   Phone, Share2, Smartphone, Send, Copy, Check
 } from 'lucide-react'
-import * as THREE from 'three'
 import './App.css'
 import LongitudinalTimeline from './components/LongitudinalTimeline'
 import SubsystemPerformanceCard from './components/SubsystemPerformanceCard'
@@ -22,23 +21,17 @@ import LabPortalLayout from './portals/lab/LabPortalLayout'
 
 // ─── Helpers & Config ────────────────────────────────────────────────────────
 
-import { API_BASE, apiFetch, clearAuthToken, downloadPdfReport, parseApiError } from './apiClient'
+import { API_BASE, apiFetch, clearAuthToken, downloadPdfReport, loginPortal, parseApiError } from './apiClient'
 const API = (path) => `${API_BASE}${path}`
 
 const riskColor = (tier) =>
   tier === 'High' ? 'high' : tier === 'Moderate' ? 'moderate' : 'low'
 
 const NAV_ITEMS = [
-  ['Overview',         LayoutDashboard],
+  ['Predictions',      BrainCircuit],
   ['Patients',         Users],
   ['Patient Timeline', CalendarDays],
-  ['CT Vault',         Layers],
-  ['Lab Risk',         FlaskConical],
-  ['LI-RADS',          Target],
-  ['Predictions',      BrainCircuit],
-  ['Doctor Consult',   Mail],
   ['Reports',          FileText],
-  ['Settings',         Settings],
 ]
 
 // In-App Patient CT Scan Repository (PACS Image Vault)
@@ -106,15 +99,63 @@ const DEMO_PATCHES = [
 
 // ─── Root Component ──────────────────────────────────────────────────────────
 
+function getUserInitials(name) {
+  if (!name || typeof name !== 'string') return 'MD'
+  const cleaned = name
+    .replace(/\b(Dr\.?|Prof\.?|Admin|Tech|MD|DM|MCh|PhD|MLT)\b/gi, '')
+    .replace(/[,]/g, ' ')
+    .trim()
+  const parts = cleaned.split(/\s+/).filter(Boolean)
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase()
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return 'MD'
+}
+
 export default function App({ initialUser, onLogout }) {
   const [currentPath, setCurrentPath]         = useState(window.location.pathname || '/')
   const [authUser, setAuthUser]               = useState(initialUser || null)
+  const [sidebarOpen, setSidebarOpen]         = useState(true)
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false)
+  const [changePwOpen, setChangePwOpen] = useState(false)
+  const [notifOpen, setNotifOpen]             = useState(false)
+
+  const handleSignOut = () => {
+    try { localStorage.removeItem('hc_auth_token') } catch {}
+    try { sessionStorage.removeItem('hc_auth_token') } catch {}
+    setProfileMenuOpen(false)
+    setNotifOpen(false)
+    setAuthUser(null); try { localStorage.removeItem('hepatocopilot_user') } catch {}
+    setIsAuthenticated(false)
+    if (onLogout) {
+      onLogout()
+    } else {
+      navigateTo('/')
+    }
+  }
   const [isAuthenticated, setIsAuthenticated] = useState(!!initialUser)
-  const [activeNav, setActiveNav]             = useState('Overview')
+  const [activeNav, setActiveNav]             = useState('Predictions')
   const [selectedPatient, setSelectedPatient]   = useState(null)
   const [patients, setPatients]                 = useState([])
   const [notice, setNotice]                     = useState('')
   const [range, setRange]                       = useState('7 days')
+
+  useEffect(() => {
+    const closeAll = (e) => {
+      if (!e.target?.closest?.('.header-popover-anchor')) {
+        setProfileMenuOpen(false)
+        setNotifOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', closeAll)
+    return () => document.removeEventListener('mousedown', closeAll)
+  }, [])
+
+  const PAGE_TITLES = {
+    Predictions: 'Liver Cancer Diagnostic Workstation',
+    Patients: 'Patient Registry & Queue',
+    'Patient Timeline': 'Longitudinal Patient Timeline',
+    Reports: 'Clinical Reports & PDF Archive',
+  }
 
   const navigateTo = (path) => {
     window.history.pushState({}, '', path)
@@ -169,7 +210,7 @@ export default function App({ initialUser, onLogout }) {
     return (
       <HospitalLoginPage
         onLoginSuccess={(user) => {
-          setAuthUser(user)
+          setAuthUser(user); try { localStorage.setItem('hepatocopilot_user', JSON.stringify(user)) } catch {}
           navigateTo('/hospital/dashboard')
         }}
         onBackToLanding={() => navigateTo('/')}
@@ -177,16 +218,40 @@ export default function App({ initialUser, onLogout }) {
     )
   }
 
-  if (currentPath === '/hospital/dashboard' || authUser?.role === 'HOSPITAL_ADMIN') {
-    return (
-      <HospitalPortalLayout
-        user={authUser}
-        onLogout={() => {
-          setAuthUser(null)
-          navigateTo('/')
-        }}
-      />
-    )
+  const isAdminSession = authUser?.role === 'HOSPITAL_ADMIN'
+  const handleAdminSwitchPortal = (target) => {
+    if (!isAdminSession) return
+    if (target === 'hospital') navigateTo('/hospital/dashboard')
+    if (target === 'lab') navigateTo('/lab/dashboard')
+    if (target === 'doctor') {
+      setIsAuthenticated(true)
+      setActiveNav('Predictions')
+      navigateTo('/doctor/dashboard')
+    }
+  }
+
+  // Strict RBAC: Admin can view Admin, Lab, or Doctor; Lab & Doctor stay locked to their own portal
+  if (currentPath === '/hospital/dashboard') {
+    if (!isAdminSession) {
+      if (authUser?.role === 'LAB_ADMIN') {
+        return <LabPortalLayout user={authUser} onLogout={() => { setAuthUser(null); navigateTo('/') }} />
+      }
+      if (!isAuthenticated) {
+        return <HospitalLoginPage onLoginSuccess={(user) => { setAuthUser(user); navigateTo('/hospital/dashboard') }} onBackToLanding={() => navigateTo('/')} />
+      }
+    } else {
+      return (
+        <HospitalPortalLayout
+          user={authUser}
+          onSwitchPortal={handleAdminSwitchPortal}
+          onLogout={() => {
+            setAuthUser(null)
+            setIsAuthenticated(false)
+            navigateTo('/')
+          }}
+        />
+      )
+    }
   }
 
   if (currentPath === '/lab/login') {
@@ -201,12 +266,17 @@ export default function App({ initialUser, onLogout }) {
     )
   }
 
-  if (currentPath === '/lab/dashboard' || authUser?.role === 'LAB_ADMIN') {
+  if (currentPath === '/lab/dashboard' || (authUser?.role === 'LAB_ADMIN' && !isAdminSession)) {
+    if (!isAdminSession && authUser?.role !== 'LAB_ADMIN') {
+      return <LabLoginPage onLoginSuccess={(user) => { setAuthUser(user); navigateTo('/lab/dashboard') }} onBackToLanding={() => navigateTo('/')} />
+    }
     return (
       <LabPortalLayout
         user={authUser}
+        onSwitchPortal={isAdminSession ? handleAdminSwitchPortal : undefined}
         onLogout={() => {
           setAuthUser(null)
+          setIsAuthenticated(false)
           navigateTo('/')
         }}
       />
@@ -226,8 +296,38 @@ export default function App({ initialUser, onLogout }) {
     )
   }
 
+  const handleQuickDemoLogin = async (portal) => {
+    const defaults = {
+      doctor: { email: 'dr.chen@northstar-health.org', name: 'Dr. Riley Chen', role: 'DOCTOR', department: 'Hepatology & Oncology', token: 'jwt-doctor-token-88401', nextPath: '/doctor/dashboard' },
+      hospital: { email: 'admin@northstar-health.org', name: 'Admin Sarah Jenkins', role: 'HOSPITAL_ADMIN', department: 'Hospital Operations & IT', token: 'jwt-hospital-admin-token-99021', nextPath: '/hospital/dashboard' },
+      lab: { email: 'lab.tech@northstar-health.org', name: 'Tech Alex Mercer', role: 'LAB_ADMIN', department: 'Clinical Pathology Laboratory', token: 'jwt-lab-admin-token-77104', nextPath: '/lab/dashboard' },
+    }
+    const cfg = defaults[portal] || defaults.doctor
+    try {
+      const user = await loginPortal({
+        email: cfg.email,
+        password: 'demo',
+        portal,
+        fallbackUser: { email: cfg.email, name: cfg.name, role: cfg.role, department: cfg.department, token: cfg.token },
+      })
+      setAuthUser(user)
+      if (portal === 'doctor') {
+        setActiveNav('Predictions')
+        setIsAuthenticated(true)
+      }
+      navigateTo(cfg.nextPath)
+    } catch (err) {
+      showNotice(err.message || 'Sign-in required for this portal.')
+      navigateTo(`/${portal}/login`)
+    }
+  }
+
+  if (isAdminSession && (currentPath === '/' || currentPath === '')) {
+    return <HospitalPortalLayout user={authUser} onSwitchPortal={handleAdminSwitchPortal} onLogout={() => { setAuthUser(null); setIsAuthenticated(false); navigateTo('/') }} />
+  }
+
   if (!isAuthenticated && (currentPath === '/' || currentPath === '')) {
-    return <LandingPortalSelect onNavigate={navigateTo} />
+    return <LandingPortalSelect onNavigate={navigateTo} onQuickDemoLogin={handleQuickDemoLogin} />
   }
 
   if (!isAuthenticated) {
@@ -244,9 +344,9 @@ export default function App({ initialUser, onLogout }) {
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" style={{ height: '100vh', overflow: 'hidden' }}>
       {/* Sidebar Navigation */}
-      <aside className="sidebar">
+      <aside className="sidebar" style={{ height: '100vh', overflowY: 'auto', flexShrink: 0, display: sidebarOpen ? undefined : 'none' }}>
         <div className="brand">
           <div className="brand-mark" style={{ background: 'transparent', boxShadow: 'none' }}>
             <img src="/hepato_copilot_logo_transparent.png" alt="HepatoCopilot Logo" style={{ height: '30px', width: 'auto', objectFit: 'contain' }} />
@@ -272,43 +372,177 @@ export default function App({ initialUser, onLogout }) {
             <CircleHelp size={18} /><span>Help & Guidelines</span>
           </button>
           <div className="user-card">
-            <div className="avatar doctor">DR</div>
+            <div className="avatar doctor">{getUserInitials(authUser?.name)}</div>
             <div>
-              <strong>Dr. Riley Chen</strong>
-              <small>Hepatology & Oncology</small>
+              <strong>{authUser?.name || 'Dr. Riley Chen'}</strong>
+              <small>Hepatology &amp; Oncology</small>
             </div>
-            <MoreHorizontal size={18} />
           </div>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            style={{
+              width: '100%',
+              marginTop: '8px',
+              padding: '9px 12px',
+              borderRadius: '10px',
+              border: '1px solid rgba(239,68,68,0.35)',
+              background: 'rgba(239,68,68,0.1)',
+              color: '#dc2626',
+              fontSize: '12.5px',
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '7px',
+            }}
+          >
+            <LogOut size={15} /> Sign Out
+          </button>
         </div>
       </aside>
 
       {/* Main Content Area */}
-      <main className="main-content">
-        <header className="topbar">
-          <button className="mobile-menu" aria-label="Open menu"><Menu size={20} /></button>
-          <div className="breadcrumb">
-            Workspace <span>/</span> {activeNav}
-          </div>
-          <div className="header-actions">
-            <span className="scan-status" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', borderColor: 'rgba(16, 185, 129, 0.4)', fontSize: '11px' }}>
-              <span className="live-dot" style={{ background: '#10b981' }} /> FastAPI Backend Connected
-            </span>
-            <button className="icon-button" aria-label="Notifications" onClick={() => showNotice(`FastAPI backend API configured (${API_BASE}/docs)`)}>
-              <Bell size={18} /><i />
+      <main className="main-content" style={{ height: '100vh', overflow: 'hidden', display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+        <header className="topbar" style={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', position: 'relative', zIndex: 40 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+            <button
+              type="button"
+              aria-label="Toggle sidebar menu"
+              onClick={() => setSidebarOpen((o) => !o)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '34px',
+                height: '34px',
+                borderRadius: '9px',
+                border: '1px solid #CBD5E1',
+                background: '#FFFFFF',
+                color: '#0F172A',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              <Menu size={18} />
             </button>
+            <h1 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: '#0F172A', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {PAGE_TITLES[activeNav] || activeNav}
+            </h1>
+          </div>
+
+          <div className="header-actions" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <span className="scan-status" style={{ background: '#ECFDF5', color: '#047857', borderColor: '#6EE7B7', fontSize: '11px', fontWeight: 700 }}>
+              <span className="live-dot" style={{ background: '#059669' }} /> Connected
+            </span>
+
+            {/* Interactive Notification Bell Popover */}
+            <div className="header-popover-anchor" style={{ position: 'relative' }}>
+              {(() => {
+                const unreviewed = (patients || []).filter((p) => p.review_status !== 'reviewed')
+                return (
+                  <>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="Clinical alerts"
+                      onClick={() => { setNotifOpen((o) => !o); setProfileMenuOpen(false) }}
+                      style={{ position: 'relative', cursor: 'pointer' }}
+                    >
+                      <Bell size={18} />
+                      {unreviewed.length > 0 && <i />}
+                    </button>
+                    {notifOpen && (
+                      <div style={{ position: 'absolute', top: '42px', right: 0, width: '300px', background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '14px', boxShadow: '0 14px 36px rgba(15,23,42,0.18)', padding: '12px', zIndex: 100 }}>
+                        <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#0F172A', marginBottom: '8px' }}>
+                          Clinical Alerts &amp; Lab Queue ({unreviewed.length})
+                        </div>
+                        {unreviewed.length === 0 ? (
+                          <div style={{ fontSize: '12px', color: '#475569', padding: '8px 4px' }}>
+                            No unreviewed lab scans or alerts right now.
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '220px', overflowY: 'auto' }}>
+                            {unreviewed.map((p) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => { setSelectedPatient(p); setActiveNav('Predictions'); setNotifOpen(false) }}
+                                style={{ textAlign: 'left', padding: '8px 10px', borderRadius: '9px', border: '1px solid #E2E8F0', background: '#F8FAFC', cursor: 'pointer', fontSize: '12px' }}
+                              >
+                                <div style={{ fontWeight: 700, color: '#0F172A' }}>{p.name} ({p.id})</div>
+                                <div style={{ color: '#475569', fontSize: '11px' }}>Unreviewed · AFP {p.afp} ng/mL</div>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </>
+                )
+              })()}
+            </div>
+
             <div className="header-divider" />
-            <div className="profile-mini" style={{ display: 'flex', gap: '8px', alignItems: 'center', color: '#1e1b4b', fontSize: '12px' }}>
-              <div className="avatar doctor">RC</div>
-              <span>Dr. Chen</span>
-              <ChevronDown size={14} />
+
+            {/* Interactive Doctor Profile Dropdown w/ Sign Out */}
+            <div className="header-popover-anchor" style={{ position: 'relative' }}>
+              <button
+                type="button"
+                onClick={() => { setProfileMenuOpen((o) => !o); setNotifOpen(false) }}
+                style={{
+                  display: 'flex',
+                  gap: '8px',
+                  alignItems: 'center',
+                  color: '#0F172A',
+                  fontSize: '12.5px',
+                  fontWeight: 700,
+                  background: '#FFFFFF',
+                  border: '1px solid #CBD5E1',
+                  borderRadius: '999px',
+                  padding: '4px 10px 4px 4px',
+                  cursor: 'pointer',
+                }}
+              >
+                <div className="avatar doctor" style={{ width: '28px', height: '28px', fontSize: '11px' }}>{getUserInitials(authUser?.name)}</div>
+                <span>{authUser?.name || 'Hepatologist'}</span>
+                <ChevronDown size={14} />
+              </button>
+
+              {profileMenuOpen && (
+                <div style={{ position: 'absolute', top: '44px', right: 0, width: '240px', background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '14px', boxShadow: '0 14px 36px rgba(15,23,42,0.18)', padding: '12px', zIndex: 100, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ borderBottom: '1px solid #E2E8F0', paddingBottom: '8px' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>{authUser?.name || 'Consultant Hepatologist'}</div>
+                    <div style={{ fontSize: '11px', color: '#475569' }}>License: {authUser?.license_id || 'Verified'}</div>
+                    {authUser?.department && <div style={{ fontSize: '10.5px', color: '#64748B' }}>{authUser.department}</div>}
+                    <div style={{ fontSize: '11px', color: '#059669', fontWeight: 600 }}>Role: {authUser?.role || 'DOCTOR'}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => { setProfileMenuOpen(false); setChangePwOpen(true) }}
+                    style={{ textAlign: 'left', padding: '7px 10px', borderRadius: '8px', border: '1px solid #E2E8F0', background: '#F8FAFC', color: '#0F172A', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    Clinical Settings / Change Password
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    style={{ padding: '8px 10px', borderRadius: '8px', border: '1px solid #FECACA', background: '#FEF2F2', color: '#DC2626', fontSize: '12px', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                  >
+                    <LogOut size={14} /> Sign Out
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </header>
 
-        <div className="content-wrap">
+        <div className="content-wrap" style={activeNav === 'Predictions' ? { flex: 1, minHeight: 0, overflow: 'hidden', padding: '12px 16px', display: 'flex', flexDirection: 'column' } : { flex: 1, minHeight: 0, height: '100%', overflowY: 'auto', padding: '20px 24px 88px' }}>
           {activeNav === 'Overview' && (
             <OverviewPage
               patients={patients}
+              authUser={authUser}
               range={range}
               setRange={setRange}
               onSelect={setSelectedPatient}
@@ -327,7 +561,11 @@ export default function App({ initialUser, onLogout }) {
           )}
           {activeNav === 'Patient Timeline' && (
             <LongitudinalTimeline
-              patientId={selectedPatient ? (selectedPatient.id || selectedPatient.patient_id) : 'PT-10482'}
+              patientId={selectedPatient ? (selectedPatient.id || selectedPatient.patient_id) : (patients[0]?.id || '')}
+              onSelectPatientId={(pid) => {
+                const found = patients.find((p) => p.id === pid)
+                if (found) setSelectedPatient(found)
+              }}
               onNotice={showNotice}
             />
           )}
@@ -342,10 +580,10 @@ export default function App({ initialUser, onLogout }) {
           )}
           {activeNav === 'Lab Risk' && <LabRiskPage onNotice={showNotice} />}
           {activeNav === 'LI-RADS' && <LIRADSPage onNotice={showNotice} />}
-          {activeNav === 'Predictions' && <PredictionsPage onNotice={showNotice} />}
+          {activeNav === 'Predictions' && <PredictionsPage onNotice={showNotice} authUser={authUser} />}
           {activeNav === 'Doctor Consult' && <DoctorConsultPage onNotice={showNotice} />}
           {activeNav === 'Reports' && <ReportsPage onNotice={showNotice} />}
-          {activeNav === 'Settings' && <SettingsPage onNotice={showNotice} />}
+          {activeNav === 'Settings' && <SettingsPage onNotice={showNotice} authUser={authUser} />}
         </div>
       </main>
 
@@ -365,19 +603,26 @@ export default function App({ initialUser, onLogout }) {
           <ShieldCheck size={18} style={{ color: '#06b6d4' }} /> {notice}
         </div>
       )}
+      {changePwOpen && (
+        <ChangePasswordModal
+          defaultEmail={authUser?.email || 'doctor@hepatocopilot.org'}
+          onClose={() => setChangePwOpen(false)}
+          onNotice={showNotice}
+        />
+      )}
     </div>
   )
 }
 
 // ─── Overview Page ───────────────────────────────────────────────────────────
 
-function OverviewPage({ patients, range, setRange, onSelect, onNav, onNotice, onRefresh }) {
+function OverviewPage({ patients, range, setRange, onSelect, onNav, onNotice, onRefresh, authUser }) {
   return (
     <>
       <section className="page-intro">
         <div>
           <div className="eyebrow"><span className="pulse-dot" /> AI CLINICAL INTELLIGENCE</div>
-          <h1>Good morning, Dr. Chen</h1>
+          <h1>Welcome, {authUser?.name || 'Consultant Hepatologist'}</h1>
           <p>Here is your clinical intelligence summary for today.</p>
         </div>
         <div style={{ display: 'flex', gap: '10px' }}>
@@ -394,10 +639,10 @@ function OverviewPage({ patients, range, setRange, onSelect, onNav, onNotice, on
         <div className="alert-icon" style={{ background: 'rgba(238, 76, 44, 0.15)', color: '#ee4c2c' }}><ShieldCheck size={20} /></div>
         <div>
           <strong style={{ color: '#1e1b4b', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            PyTorch Deep Learning Engine & Clinical Models Calibrated
-            <span style={{ background: 'rgba(238, 76, 44, 0.2)', color: '#ee4c2c', border: '1px solid rgba(238, 76, 44, 0.4)', borderRadius: '4px', fontSize: '10px', padding: '2px 6px', fontWeight: 'bold' }}>PyTorch 2.2 CUDA</span>
+            Clinician Decision-Support Mode Active
+            <span style={{ background: 'rgba(238, 76, 44, 0.2)', color: '#ee4c2c', border: '1px solid rgba(238, 76, 44, 0.4)', borderRadius: '4px', fontSize: '10px', padding: '2px 6px', fontWeight: 'bold' }}>Decision Support</span>
           </strong>
-          <span>PyTorch-powered nnU-Net v2 / SwinUNETR Segmentation & ConvNeXt Pathology Classifier (Target Benchmark: 91.4% AUC-ROC).</span>
+          <span>Start with Patient PT-10482 in Predictions for the 5-step workflow: Login → Patient → Analyze → Staging/Survival/Heatmaps → Report & PDF.</span>
         </div>
         <button aria-label="Dismiss" onClick={(e) => e.currentTarget.parentElement.remove()}>
           <X size={16} />
@@ -476,392 +721,78 @@ function OverviewPage({ patients, range, setRange, onSelect, onNav, onNotice, on
 
 // ─── 3D Volumetric Liver Scan Component with Authentic Anatomical Human Liver ─
 
-function createRightLobeGeometry() {
-  const geo = new THREE.SphereGeometry(1.22, 64, 64)
-  const pos = geo.attributes.position
-  for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i)
-    let y = pos.getY(i)
-    let z = pos.getZ(i)
-
-    // Right Lobe: Large convex dome, flattened inferior surface, sharp anterior edge
-    x *= 1.35
-    y *= 0.92
-    z *= 1.05
-
-    // Flatten visceral inferior surface
-    if (y < -0.1) {
-      y *= 0.58
-    }
-    // Taper anterior sharp border
-    if (z > 0.2) {
-      y -= (z - 0.2) * 0.38
-    }
-    // Hilar concavity on medial side
-    if (x < -0.3 && y < 0.2) {
-      z *= 0.85
-      x += 0.15
-    }
-
-    // Organic tissue contour noise
-    const noise = Math.sin(x * 2.5) * Math.cos(z * 2.5) * 0.05
-    x += noise
-    y += noise * 0.4
-    z += noise
-
-    pos.setXYZ(i, x, y, z)
-  }
-  geo.computeVertexNormals()
-  return geo
-}
-
-function createLeftLobeGeometry() {
-  const geo = new THREE.SphereGeometry(0.88, 48, 48)
-  const pos = geo.attributes.position
-  for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i)
-    let y = pos.getY(i)
-    let z = pos.getZ(i)
-
-    // Left Lobe: Flattened, triangular wedge extending to left tip
-    x *= 1.45
-    y *= 0.55
-    z *= 0.72
-
-    // Taper towards left apex
-    if (x < 0) {
-      y *= (1.0 + x * 0.4)
-      z *= (1.0 + x * 0.3)
-    }
-
-    // Flatten inferior surface
-    if (y < 0) y *= 0.65
-
-    pos.setXYZ(i, x, y, z)
-  }
-  geo.computeVertexNormals()
-  return geo
-}
-
 function ScanPanel() {
-  const mountRef = useRef(null)
-  const [showVessels, setShowVessels]   = useState(true)
-  const [showPlane, setShowPlane]     = useState(true)
-  const [sliceMode, setSliceMode]     = useState('axial') // 'axial', 'coronal', 'sagittal'
-  const [autoRotate, setAutoRotate]   = useState(true)
-  const cameraRef = useRef(null)
-  const groupRef = useRef(null)
+  const [sliceMode, setSliceMode] = useState('axial')
+  const [zoomLevel, setZoomLevel] = useState(1)
+  const [showOverlay, setShowOverlay] = useState(true)
 
-  useEffect(() => {
-    const mount = mountRef.current
-    if (!mount) return
-
-    let renderer = null
-    let frameId = null
-    let domElement = null
-    let onMouseDown = null
-    let onMouseMove = null
-    let onMouseUp = null
-
-    try {
-      const scene  = new THREE.Scene()
-      const camera = new THREE.PerspectiveCamera(34, mount.clientWidth / mount.clientHeight || 1.3, 0.1, 100)
-      camera.position.set(0, 0.3, 5.2)
-      cameraRef.current = camera
-
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' })
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-      renderer.setSize(mount.clientWidth || 320, mount.clientHeight || 240)
-      mount.appendChild(renderer.domElement)
-      domElement = renderer.domElement
-
-      const group = new THREE.Group()
-      groupRef.current = group
-      scene.add(group)
-
-      // Load High-Resolution Anatomical Texture Map
-      const textureLoader = new THREE.TextureLoader()
-      const liverTexture = textureLoader.load('/liver_anatomy_texture.png')
-      liverTexture.wrapS = THREE.RepeatWrapping
-      liverTexture.wrapT = THREE.ClampToEdgeWrapping
-
-      const liverMat = new THREE.MeshPhysicalMaterial({
-        map: liverTexture,
-        color: 0xb91c1c,
-        roughness: 0.35,
-        metalness: 0.15,
-        clearcoat: 0.55,
-        clearcoatRoughness: 0.2,
-        transparent: true,
-        opacity: 0.96
-      })
-
-      // 1. Right Lobe Mesh
-      const rightLobe = new THREE.Mesh(createRightLobeGeometry(), liverMat)
-      rightLobe.position.set(0.35, 0, 0)
-      group.add(rightLobe)
-
-      // 2. Left Lobe Mesh (Triangular anatomical wedge)
-      const leftLobe = new THREE.Mesh(createLeftLobeGeometry(), liverMat)
-      leftLobe.position.set(-0.95, -0.06, 0.05)
-      leftLobe.rotation.z = 0.12
-      group.add(leftLobe)
-
-      // 3. Falciform Ligament Band (Ligamentous groove line between right and left lobes)
-      const ligamentCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-0.25, 1.05, 0.2),
-        new THREE.Vector3(-0.22, 0.3, 0.72),
-        new THREE.Vector3(-0.20, -0.5, 0.45),
-      ])
-      const ligamentGeo = new THREE.TubeGeometry(ligamentCurve, 32, 0.065, 16, false)
-      const ligamentMat = new THREE.MeshPhysicalMaterial({
-        color: 0xfef08a,
-        roughness: 0.3,
-        clearcoat: 0.4,
-        transparent: true,
-        opacity: 0.9
-      })
-      const falciformLigament = new THREE.Mesh(ligamentGeo, ligamentMat)
-      group.add(falciformLigament)
-
-      // 4. Inferior Vena Cava (Blue venous trunk on top posterior notch)
-      const ivcGeo = new THREE.CylinderGeometry(0.12, 0.12, 1.4, 24)
-      const ivcMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, emissive: 0x0369a1, emissiveIntensity: 0.4, roughness: 0.25 })
-      const ivc = new THREE.Mesh(ivcGeo, ivcMat)
-      ivc.position.set(-0.15, 0.85, -0.35)
-      ivc.rotation.x = -0.15
-      group.add(ivc)
-
-      // 5. Hepatic Artery Trunk (Red arterial trunk on top posterior notch)
-      const haGeo = new THREE.CylinderGeometry(0.1, 0.1, 1.3, 24)
-      const haMat = new THREE.MeshStandardMaterial({ color: 0xd97706, emissive: 0xb45309, emissiveIntensity: 0.4, roughness: 0.25 })
-      const ha = new THREE.Mesh(haGeo, haMat)
-      ha.position.set(0.12, 0.88, -0.32)
-      ha.rotation.x = -0.18
-      group.add(ha)
-
-      // 6. Detailed Branching Surface Vascular Tree Network (Red arterial & Cyan venous branches)
-      const vesselGroup = new THREE.Group()
-
-      const branchConfigs = [
-        { pts: [new THREE.Vector3(0.1, 0.7, -0.2), new THREE.Vector3(0.4, 0.5, 0.45), new THREE.Vector3(0.9, 0.2, 0.6), new THREE.Vector3(1.3, -0.2, 0.4)], color: 0xef4444, r: 0.042 },
-        { pts: [new THREE.Vector3(0.4, 0.5, 0.45), new THREE.Vector3(0.65, 0.7, 0.35), new THREE.Vector3(1.1, 0.65, 0.2)], color: 0xf87171, r: 0.032 },
-        { pts: [new THREE.Vector3(0.4, 0.5, 0.45), new THREE.Vector3(0.55, 0.1, 0.68), new THREE.Vector3(0.85, -0.3, 0.55)], color: 0xef4444, r: 0.035 },
-        { pts: [new THREE.Vector3(0.55, 0.1, 0.68), new THREE.Vector3(0.35, -0.4, 0.52), new THREE.Vector3(0.15, -0.65, 0.35)], color: 0xf87171, r: 0.028 },
-        { pts: [new THREE.Vector3(0.1, 0.7, -0.2), new THREE.Vector3(-0.35, 0.45, 0.38), new THREE.Vector3(-0.85, 0.25, 0.45), new THREE.Vector3(-1.4, 0.05, 0.2)], color: 0xef4444, r: 0.038 },
-        { pts: [new THREE.Vector3(-0.35, 0.45, 0.38), new THREE.Vector3(-0.65, 0.1, 0.55), new THREE.Vector3(-1.1, -0.15, 0.32)], color: 0xf87171, r: 0.03 },
-        { pts: [new THREE.Vector3(-0.15, 0.7, -0.2), new THREE.Vector3(0.2, 0.3, 0.58), new THREE.Vector3(0.7, -0.1, 0.65), new THREE.Vector3(1.15, -0.45, 0.3)], color: 0x06b6d4, r: 0.045 },
-        { pts: [new THREE.Vector3(-0.15, 0.7, -0.2), new THREE.Vector3(-0.5, 0.3, 0.42), new THREE.Vector3(-1.0, 0.05, 0.35), new THREE.Vector3(-1.45, -0.1, 0.1)], color: 0x38bdf8, r: 0.038 },
-        { pts: [new THREE.Vector3(0.1, 0.3, 0.1), new THREE.Vector3(0.25, -0.2, 0.55), new THREE.Vector3(0.32, -0.55, 0.4)], color: 0xeab308, r: 0.032 },
-      ]
-
-      branchConfigs.forEach(b => {
-        const curve = new THREE.CatmullRomCurve3(b.pts)
-        const tubeGeo = new THREE.TubeGeometry(curve, 32, b.r, 12, false)
-        const tubeMat = new THREE.MeshStandardMaterial({
-          color: b.color,
-          emissive: b.color,
-          emissiveIntensity: 0.3,
-          roughness: 0.25,
-          transparent: true,
-          opacity: 0.92
-        })
-        vesselGroup.add(new THREE.Mesh(tubeGeo, tubeMat))
-      })
-      group.add(vesselGroup)
-
-      // 7. Gallbladder
-      const gbGeo = new THREE.SphereGeometry(0.25, 32, 24)
-      gbGeo.scale(0.68, 1.45, 0.68)
-      const gbMat = new THREE.MeshPhysicalMaterial({
-        color: 0x059669,
-        emissive: 0x047857,
-        emissiveIntensity: 0.35,
-        roughness: 0.22,
-        clearcoat: 0.65,
-        transparent: true,
-        opacity: 0.9
-      })
-      const gallbladder = new THREE.Mesh(gbGeo, gbMat)
-      gallbladder.position.set(0.3, -0.68, 0.38)
-      gallbladder.rotation.z = -0.35
-      group.add(gallbladder)
-
-      // 8. Target Lesion Core Node (Segment VI)
-      const lesionMat = new THREE.MeshStandardMaterial({
-        color: 0xf59e0b,
-        emissive: 0xf59e0b,
-        emissiveIntensity: 0.95,
-        roughness: 0.2
-      })
-      const lesion = new THREE.Mesh(new THREE.SphereGeometry(0.22, 36, 28), lesionMat)
-      lesion.position.set(0.62, 0.18, 0.62)
-      group.add(lesion)
-
-      // Holographic Target Reticle Rings
-      const haloOne = new THREE.Mesh(
-        new THREE.TorusGeometry(0.34, 0.012, 12, 64),
-        new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.85 })
-      )
-      haloOne.position.copy(lesion.position)
-      haloOne.rotation.x = Math.PI / 2.8
-      group.add(haloOne)
-
-      const haloTwo = new THREE.Mesh(
-        new THREE.TorusGeometry(0.46, 0.008, 12, 64),
-        new THREE.MeshBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.6 })
-      )
-      haloTwo.position.copy(lesion.position)
-      haloTwo.rotation.y = Math.PI / 2.2
-      group.add(haloTwo)
-
-      // 60FPS Vascular Flow Particles
-      const mainFlowCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-1.25, -0.22, -0.2),
-        new THREE.Vector3(-0.4, 0, 0),
-        new THREE.Vector3(0.35, 0.22, 0.32),
-        new THREE.Vector3(0.9, -0.08, 0.42)
-      ])
-      const particleCount = 45
-      const particleGeo = new THREE.BufferGeometry()
-      const particlePositions = new Float32Array(particleCount * 3)
-      for (let i = 0; i < particleCount; i++) {
-        const p = mainFlowCurve.getPoint(i / particleCount)
-        particlePositions[i * 3] = p.x
-        particlePositions[i * 3 + 1] = p.y
-        particlePositions[i * 3 + 2] = p.z
-      }
-      particleGeo.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3))
-      const particleMat = new THREE.PointsMaterial({ color: 0x67e8f9, size: 0.065, transparent: true, opacity: 0.95 })
-      const particles = new THREE.Points(particleGeo, particleMat)
-      group.add(particles)
-
-      // Slice Plane Cutter Indicator
-      const planeGeo = new THREE.PlaneGeometry(3.6, 2.3)
-      const planeMat = new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.18, side: THREE.DoubleSide })
-      const scanPlaneMesh = new THREE.Mesh(planeGeo, planeMat)
-      group.add(scanPlaneMesh)
-
-      // Studio Lighting
-      scene.add(new THREE.HemisphereLight(0xffffff, 0x090d16, 2.4))
-      const keyLight = new THREE.DirectionalLight(0xffffff, 3.2)
-      keyLight.position.set(4, 5, 6)
-      scene.add(keyLight)
-      const fillLight = new THREE.DirectionalLight(0x06b6d4, 1.8)
-      fillLight.position.set(-4, -2, -3)
-      scene.add(fillLight)
-
-      // Interactive Drag Rotation
-      let isDragging = false
-      let prevMouseX = 0, prevMouseY = 0
-
-      onMouseDown = (e) => {
-        isDragging = true
-        prevMouseX = e.clientX
-        prevMouseY = e.clientY
-      }
-      onMouseMove = (e) => {
-        if (!isDragging) return
-        const deltaX = e.clientX - prevMouseX
-        const deltaY = e.clientY - prevMouseY
-        group.rotation.y += deltaX * 0.01
-        group.rotation.x += deltaY * 0.01
-        prevMouseX = e.clientX
-        prevMouseY = e.clientY
-      }
-      onMouseUp = () => { isDragging = false }
-
-      if (domElement) domElement.addEventListener('mousedown', onMouseDown)
-      window.addEventListener('mousemove', onMouseMove)
-      window.addEventListener('mouseup', onMouseUp)
-
-      const clock = new THREE.Clock()
-
-      const render = () => {
-        const t = clock.getElapsedTime()
-        if (autoRotate && !isDragging) {
-          group.rotation.y = t * 0.25
-        }
-
-        if (sliceMode === 'axial') {
-          scanPlaneMesh.rotation.set(Math.PI / 2, 0, 0)
-          scanPlaneMesh.position.set(0, Math.sin(t * 0.8) * 0.4, 0)
-        } else if (sliceMode === 'coronal') {
-          scanPlaneMesh.rotation.set(0, 0, 0)
-          scanPlaneMesh.position.set(0, 0, Math.sin(t * 0.8) * 0.3)
-        } else {
-          scanPlaneMesh.rotation.set(0, Math.PI / 2, 0)
-          scanPlaneMesh.position.set(Math.sin(t * 0.8) * 0.5, 0, 0)
-        }
-
-        haloOne.rotation.z = t * 0.6
-        haloTwo.rotation.x = t * 0.4
-        lesion.scale.setScalar(1 + Math.sin(t * 4.0) * 0.14)
-
-        const positions = particleGeo.attributes.position.array
-        for (let i = 0; i < particleCount; i++) {
-          const u = ((i / particleCount) + t * 0.15) % 1.0
-          const pt = mainFlowCurve.getPoint(u)
-          positions[i * 3] = pt.x
-          positions[i * 3 + 1] = pt.y
-          positions[i * 3 + 2] = pt.z
-        }
-        particleGeo.attributes.position.needsUpdate = true
-
-        vesselGroup.visible = showVessels
-        scanPlaneMesh.visible = showPlane
-
-        if (renderer) renderer.render(scene, camera)
-        frameId = requestAnimationFrame(render)
-      }
-      render()
-    } catch (err) {
-      console.warn('ScanPanel WebGL initialization skipped:', err)
-    }
-
-    return () => {
-      if (frameId) cancelAnimationFrame(frameId)
-      if (domElement && onMouseDown) domElement.removeEventListener('mousedown', onMouseDown)
-      if (onMouseMove) window.removeEventListener('mousemove', onMouseMove)
-      if (onMouseUp) window.removeEventListener('mouseup', onMouseUp)
-      if (renderer) renderer.dispose()
-      if (mount && domElement && mount.contains(domElement)) {
-        mount.removeChild(domElement)
-      }
-    }
-  }, [showVessels, showPlane, sliceMode, autoRotate])
-
-  const zoom = (delta) => {
-    if (cameraRef.current) {
-      cameraRef.current.position.z = Math.max(3.0, Math.min(8.0, cameraRef.current.position.z + delta))
-    }
+  const SLICE_CONFIG = {
+    axial: { img: '/ct_scans/james_morrison_ct.jpg', label: 'Axial - Segment VI Lesion (28.5 mm)', tag: 'LI-RADS 5' },
+    coronal: { img: '/ct_scans/eleanor_vance_ct.jpg', label: 'Coronal - Hepatic Dome Reference', tag: 'Reference View' },
+    sagittal: { img: '/ct_scans/robert_chen_ct.jpg', label: 'Sagittal - Portal Venous Reference', tag: 'Reference View' },
   }
-
-  const resetCamera = () => {
-    if (cameraRef.current && groupRef.current) {
-      cameraRef.current.position.set(0, 0.3, 5.0)
-      groupRef.current.rotation.set(0, 0, 0)
-    }
-  }
+  const activeSlice = SLICE_CONFIG[sliceMode] || SLICE_CONFIG.axial
 
   return (
     <div className="panel scan-panel">
       <div className="panel-heading">
         <div>
-          <h2>3D Organic Volumetric CT Engine</h2>
-          <p>Anatomical 3D Animation · Multi-Planar Slice Cutter</p>
+          <h2>2D Multi-Planar Liver CT Viewer</h2>
+          <p>Lightweight slice preview (No WebGL required)</p>
         </div>
-        <span className="scan-status"><span className="live-dot" /> 360° Interactive 3D Render</span>
+        <span className="scan-status"><span className="live-dot" /> 2D Safe Mode</span>
       </div>
 
-      <div className="scan-stage" ref={mountRef} style={{ cursor: 'grab' }} />
+      <div
+        className="scan-stage"
+        style={{
+          position: 'relative',
+          overflow: 'hidden',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: '#0f172a',
+          borderRadius: '10px',
+          minHeight: '260px',
+        }}
+      >
+        <img
+          src={activeSlice.img}
+          alt={activeSlice.label}
+          style={{
+            width: '100%',
+            height: '260px',
+            objectFit: 'contain',
+            transform: `scale(${zoomLevel})`,
+            transition: 'transform 0.2s ease',
+          }}
+        />
+        {showOverlay && (
+          <div
+            style={{
+              position: 'absolute',
+              top: '10px',
+              left: '10px',
+              padding: '4px 9px',
+              borderRadius: '6px',
+              background: 'rgba(15,23,42,0.78)',
+              color: '#f8fafc',
+              fontSize: '11px',
+              fontWeight: 600,
+              border: '1px solid rgba(148,163,184,0.35)',
+            }}
+          >
+            {activeSlice.label}
+          </div>
+        )}
+      </div>
 
-      {/* Multi-Planar Slice & Display Controls */}
-      <div className="model-controls-bar" style={{ justifyContent: 'space-between' }}>
+      <div className="model-controls-bar" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
         <div style={{ display: 'flex', gap: '6px' }}>
           {['axial', 'coronal', 'sagittal'].map(m => (
             <button
               key={m}
+              type="button"
               className={`toggle-chip ${sliceMode === m ? 'active' : ''}`}
               onClick={() => setSliceMode(m)}
               style={{ textTransform: 'capitalize' }}
@@ -872,31 +803,26 @@ function ScanPanel() {
         </div>
 
         <div style={{ display: 'flex', gap: '6px' }}>
-          <button className={`toggle-chip ${showVessels ? 'active' : ''}`} onClick={() => setShowVessels(!showVessels)}>
-            Vascular Flow
+          <button type="button" className={`toggle-chip ${showOverlay ? 'active' : ''}`} onClick={() => setShowOverlay(!showOverlay)}>
+            Labels
           </button>
-          <button className={`toggle-chip ${autoRotate ? 'active' : ''}`} onClick={() => setAutoRotate(!autoRotate)}>
-            3D Auto Spin
-          </button>
-          <button className="toggle-chip" onClick={() => zoom(-0.6)}>+</button>
-          <button className="toggle-chip" onClick={() => zoom(0.6)}>-</button>
-          <button className="toggle-chip" onClick={resetCamera}>Reset View</button>
+          <button type="button" className="toggle-chip" onClick={() => setZoomLevel(z => Math.min(2.5, Number((z + 0.25).toFixed(2))))}>+</button>
+          <button type="button" className="toggle-chip" onClick={() => setZoomLevel(z => Math.max(1, Number((z - 0.25).toFixed(2))))}>-</button>
+          <button type="button" className="toggle-chip" onClick={() => setZoomLevel(1)}>Reset ({zoomLevel}x)</button>
         </div>
       </div>
 
       <div className="scan-readout">
-        <span><i className="dot coral-bg" /> Target Lesion (24.5mm)</span>
-        <strong>High Risk · LI-RADS 5</strong>
+        <span><i className="dot coral-bg" /> Target Lesion Preview</span>
+        <strong>{activeSlice.tag}</strong>
       </div>
       <div className="scan-meta">
-        <span>Hepatic Vol: 1,420 cm³ · Flow 60fps</span>
-        <span>{sliceMode.toUpperCase()} Slice Plane Active</span>
+        <span>2D Slice Mode - Presentation Safe</span>
+        <span>{sliceMode.toUpperCase()} Plane - Zoom {zoomLevel}x</span>
       </div>
     </div>
   )
 }
-
-// ─── Lab Risk Assessment Page ────────────────────────────────────────────────
 
 const LAB_FIELDS = [
   { key: 'age',        label: 'Age',        unit: 'years',   min: 18,  max: 120, step: 1,    hint: '18–120' },
@@ -1282,7 +1208,7 @@ function CtRepositoryModal({ onClose, onSelect }) {
             Select Patient CT Scan
           </h2>
           <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-            Choose a stored patient CT scan from the in-app repository to evaluate with PyTorch Grad-CAM & Swin Transformer.
+            Browse stored patient CT cases to review staging notes and visual heatmaps.
           </p>
         </div>
 
@@ -1457,8 +1383,8 @@ function CTVaultPage({ onNotice, onSelectScan }) {
 
 // ─── AI Predictions & Multimodal Cockpit View ──────────────────────────────
 
-function PredictionsPage({ onNotice }) {
-  return <PredictionsCockpit onNotice={onNotice} />
+function PredictionsPage({ onNotice, authUser }) {
+  return <PredictionsCockpit onNotice={onNotice} currentUser={authUser} />
 }
 
 // ─── Doctor Consultation & Multidisciplinary Chat Workspace ──────────────────
@@ -1965,30 +1891,94 @@ function PatientsPage({ patients, onSelect, onNotice, onRefresh }) {
   )
 }
 
-// Intake Modal for adding new patients with Gender selector
+// Authentic Hospital Hepatology Intake Modal with optional 3D CT volume persistence
 function IntakeModal({ onClose, onSuccess }) {
   const [form, setForm] = useState({
-    name: '', age: 52, gender: 'Male', afp: 25, alt: 45, ast: 40,
-    albumin: 3.6, bilirubin: 1.1, platelets: 180, inr: 1.1, creatinine: 0.9,
-    hbv_positive: false, hcv_positive: false, cirrhosis: false, clinical_notes: ''
+    name: '',
+    mrn: `MRN-${Math.floor(10000 + Math.random() * 89999)}`,
+    age: 55,
+    gender: 'Male',
+    phone: '',
+    email: '',
+    etiology: 'Chronic Hepatitis B',
+    ecog_status: 0,
+    cirrhosis: false,
+    afp: 25,
+    albumin: 3.6,
+    bilirubin: 1.1,
+    platelets: 180,
+    alt: 45,
+    ast: 40,
+    inr: 1.1,
+    creatinine: 0.9,
+    mki67: '',
+    lesion_diameter_mm: 20,
+    clinical_notes: '',
   })
+  const [ctFile, setCtFile] = useState(null)
   const [loading, setLoading] = useState(false)
+  const [errMsg, setErrMsg] = useState('')
 
   const submit = async (e) => {
     e.preventDefault()
     setLoading(true)
+    setErrMsg('')
     try {
+      const payload = {
+        ...form,
+        age: Number(form.age),
+        ecog_status: Number(form.ecog_status),
+        afp: Number(form.afp),
+        albumin: Number(form.albumin),
+        bilirubin: Number(form.bilirubin),
+        platelets: Number(form.platelets),
+        alt: Number(form.alt),
+        ast: Number(form.ast),
+        inr: Number(form.inr),
+        creatinine: Number(form.creatinine),
+        lesion_diameter_mm: Number(form.lesion_diameter_mm) || 20,
+        mki67: form.mki67 !== '' ? Number(form.mki67) : null,
+        hbv_positive: form.etiology === 'Chronic Hepatitis B',
+        hcv_positive: form.etiology === 'Chronic Hepatitis C',
+      }
       const res = await apiFetch('/api/patients', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form)
+        body: JSON.stringify(payload),
       })
-      if (res.ok) {
-        const data = await res.json()
-        onSuccess(data)
+      if (!res.ok) throw new Error(await parseApiError(res))
+      const data = await res.json()
+      const pid = data.patient_id
+
+      // If an Abdominal/Hepatic 3D CT Volume was attached, persist & link it to this patient in SQLite
+      if (ctFile && pid) {
+        const fd = new FormData()
+        fd.append('ct_scan', ctFile)
+        const qs = new URLSearchParams({
+          patient_id: pid,
+          name: form.name.trim(),
+          age: String(payload.age),
+          gender: form.gender,
+          mrn: form.mrn,
+          afp: String(payload.afp),
+          albumin: String(payload.albumin),
+          bilirubin: String(payload.bilirubin),
+          platelets: String(payload.platelets),
+          alt: String(payload.alt),
+          ast: String(payload.ast),
+          inr: String(payload.inr),
+          creatinine: String(payload.creatinine),
+          cirrhosis: String(Boolean(form.cirrhosis)),
+          lesion_diameter_mm: String(payload.lesion_diameter_mm),
+          fast_mode: 'false',
+        })
+        const upRes = await apiFetch(`/api/v1/analyze/upload?${qs.toString()}`, { method: 'POST', body: fd })
+        if (!upRes.ok) throw new Error(await parseApiError(upRes))
       }
-    } catch {
-      onSuccess({ name: form.name })
+
+      onSuccess({ ...data, name: form.name.trim() })
+    } catch (err) {
+      setErrMsg(err?.message || 'Unable to register patient intake.')
     } finally {
       setLoading(false)
     }
@@ -1996,56 +1986,135 @@ function IntakeModal({ onClose, onSuccess }) {
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="patient-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '620px' }}>
+      <div className="patient-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '760px', maxHeight: '90vh', overflowY: 'auto' }}>
         <button className="modal-close" onClick={onClose}><X size={18} /></button>
-        <h2 style={{ fontSize: '22px', fontFamily: 'var(--font-heading)', color: '#1e1b4b', marginBottom: '6px' }}>
-          New Patient Intake
+        <h2 style={{ fontSize: '21px', fontFamily: 'var(--font-heading)', color: '#0F172A', marginBottom: '4px' }}>
+          New Hepatology Patient Intake
         </h2>
-        <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '20px' }}>
-          Register patient demographics, gender separation profile, and initial lab panel.
+        <p style={{ fontSize: '12px', color: '#475569', marginBottom: '16px' }}>
+          Register demographics, contact info for report dispatch, liver disease etiology, clinical biomarker &amp; genomic panel, and optional 3D CT volume.
         </p>
 
-        <form onSubmit={submit}>
-          <div className="lab-fields">
-            <label className="lab-field">
-              <span className="lab-label">Patient Name</span>
-              <input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="Full name" />
-            </label>
+        {errMsg && (
+          <div style={{ padding: '10px 12px', borderRadius: 8, background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: 12, marginBottom: 12 }}>
+            {errMsg}
+          </div>
+        )}
 
+        <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 11, fontWeight: 800, color: '#1D4ED8', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+            1. Demographics &amp; Dispatch Contact
+          </div>
+          <div className="lab-fields" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))' }}>
             <label className="lab-field">
-              <span className="lab-label">Age</span>
+              <span className="lab-label">Full Name</span>
+              <input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="Patient full name" />
+            </label>
+            <label className="lab-field">
+              <span className="lab-label">Hospital MRN</span>
+              <input required value={form.mrn} onChange={e => setForm({ ...form, mrn: e.target.value })} placeholder="MRN-12345" />
+            </label>
+            <label className="lab-field">
+              <span className="lab-label">Age (years)</span>
               <input type="number" required value={form.age} onChange={e => setForm({ ...form, age: Number(e.target.value) })} />
             </label>
-
             <div className="lab-field">
-              <span className="lab-label">Gender Classification</span>
-              <div className="radio-group" style={{ marginTop: '0' }}>
+              <span className="lab-label">Biological Sex</span>
+              <div className="radio-group" style={{ marginTop: 0 }}>
                 {['Male', 'Female'].map(g => (
-                  <button
-                    key={g}
-                    type="button"
-                    className={`radio-btn ${form.gender === g ? 'selected' : ''}`}
-                    onClick={() => setForm({ ...form, gender: g })}
-                  >
-                    {g === 'Male' ? '♂ Male' : '♀ Female'}
+                  <button key={g} type="button" className={`radio-btn ${form.gender === g ? 'selected' : ''}`} onClick={() => setForm({ ...form, gender: g })}>
+                    {g}
                   </button>
                 ))}
               </div>
             </div>
-
             <label className="lab-field">
-              <span className="lab-label">AFP (ng/mL)</span>
-              <input type="number" step="0.1" required value={form.afp} onChange={e => setForm({ ...form, afp: Number(e.target.value) })} />
+              <span className="lab-label">Registered Phone (WhatsApp/SMS)</span>
+              <input type="tel" value={form.phone} onChange={e => setForm({ ...form, phone: e.target.value })} placeholder="+91-98450-XXXXX" />
+            </label>
+            <label className="lab-field">
+              <span className="lab-label">Registered Email</span>
+              <input type="email" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} placeholder="patient@example.com" />
             </label>
           </div>
 
-          <label className="lab-field" style={{ marginBottom: '16px' }}>
+          <div style={{ fontSize: 11, fontWeight: 800, color: '#1D4ED8', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+            2. Clinical History &amp; Etiology
+          </div>
+          <div className="lab-fields" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))' }}>
+            <label className="lab-field">
+              <span className="lab-label">Underlying Liver Disease / Etiology</span>
+              <select value={form.etiology} onChange={e => setForm({ ...form, etiology: e.target.value })} style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}>
+                <option value="Chronic Hepatitis B">Chronic Hepatitis B</option>
+                <option value="Chronic Hepatitis C">Chronic Hepatitis C</option>
+                <option value="MASLD / NASH">MASLD / NASH</option>
+                <option value="Alcohol-Associated Cirrhosis">Alcohol-Associated Cirrhosis</option>
+                <option value="Cryptogenic">Cryptogenic</option>
+              </select>
+            </label>
+            <label className="lab-field">
+              <span className="lab-label">ECOG Performance Status</span>
+              <select value={form.ecog_status} onChange={e => setForm({ ...form, ecog_status: Number(e.target.value) })} style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', fontSize: 13 }}>
+                <option value={0}>0 — Fully Active</option>
+                <option value={1}>1 — Restricted Strenuous Activity</option>
+                <option value={2}>2 — Ambulatory / Self-Care</option>
+                <option value={3}>3 — Limited Self-Care</option>
+              </select>
+            </label>
+            <label className="lab-field" style={{ justifyContent: 'center' }}>
+              <span className="lab-label">Cirrhosis Status</span>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#0F172A', marginTop: 4 }}>
+                <input type="checkbox" checked={form.cirrhosis} onChange={e => setForm({ ...form, cirrhosis: e.target.checked })} />
+                {form.cirrhosis ? 'Present' : 'Absent'}
+              </label>
+            </label>
+          </div>
+
+          <div style={{ fontSize: 11, fontWeight: 800, color: '#1D4ED8', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+            3. Clinical Biomarker &amp; Genomic Panel
+          </div>
+          <div className="lab-fields" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))' }}>
+            {[
+              ['AFP (ng/mL)', 'afp'],
+              ['Albumin (g/dL)', 'albumin'],
+              ['Total Bilirubin (mg/dL)', 'bilirubin'],
+              ['Platelets (10³/µL)', 'platelets'],
+              ['ALT (U/L)', 'alt'],
+              ['AST (U/L)', 'ast'],
+              ['INR', 'inr'],
+              ['Creatinine (mg/dL)', 'creatinine'],
+              ['Max Lesion (mm)', 'lesion_diameter_mm'],
+              ['MKI67 Expression', 'mki67'],
+            ].map(([label, key]) => (
+              <label key={key} className="lab-field">
+                <span className="lab-label">{label}</span>
+                <input
+                  type="number"
+                  step="any"
+                  value={form[key]}
+                  placeholder={key === 'mki67' ? 'Optional' : ''}
+                  onChange={e => setForm({ ...form, [key]: e.target.value })}
+                />
+              </label>
+            ))}
+          </div>
+
+          <div style={{ fontSize: 11, fontWeight: 800, color: '#1D4ED8', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+            4. Abdominal/Hepatic 3D CT Volume (.nii / .nii.gz / .dcm)
+          </div>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 12, borderRadius: 10, background: '#F1F5F9', border: '1px dashed #94A3B8', fontSize: 12 }}>
+            <span style={{ fontWeight: 600, color: '#0F172A' }}>Attach Patient 3D CT Scan (persisted to SQLite &amp; auto-loaded in Workstation)</span>
+            {ctFile && <span style={{ color: '#047857', fontWeight: 700 }}>Selected: {ctFile.name} ({(ctFile.size / (1024 * 1024)).toFixed(2)} MB)</span>}
+            <input type="file" accept=".nii,.nii.gz,.gz,.dcm,application/octet-stream,*/*" onChange={e => setCtFile(e.target.files?.[0] || null)} />
+          </label>
+
+          <label className="lab-field">
             <span className="lab-label">Initial Clinical Notes</span>
-            <input value={form.clinical_notes} onChange={e => setForm({ ...form, clinical_notes: e.target.value })} placeholder="Notes on history, risk factors, or imaging..." />
+            <input value={form.clinical_notes} onChange={e => setForm({ ...form, clinical_notes: e.target.value })} placeholder="History, imaging impression, or Tumor Board referral notes..." />
           </label>
 
           <button className="primary-button full" type="submit" disabled={loading}>
-            {loading ? 'Creating Patient Record…' : 'Register Intake'}
+            {loading ? (ctFile ? 'Registering Patient & Persisting 3D CT Scan…' : 'Creating Patient Record…') : 'Register Patient Intake'}
           </button>
         </form>
       </div>
@@ -2059,9 +2128,14 @@ function PatientTable({ patients, onSelect }) {
   return (
     <div className="patient-table">
       <div className="table-head" style={{ gridTemplateColumns: '2.2fr 0.8fr 0.8fr 1.2fr 1fr 1.4fr 36px' }}>
-        <span>Patient</span><span>Gender</span><span>Age</span><span>Risk Score</span>
+        <span>Patient</span><span>Sex</span><span>Age</span><span>Risk Score</span>
         <span>Tier</span><span>Last Assessment</span><span />
       </div>
+      {patients.length === 0 && (
+        <div style={{ padding: '28px 20px', textAlign: 'center', color: '#475569', fontSize: 13 }}>
+          No patients registered yet. Click <strong>+ New Patient Intake</strong> above or upload a patient case from the <strong>Diagnostic Radiology &amp; Clinical Pathology Lab</strong> portal.
+        </div>
+      )}
       {patients.map(p => {
         const pGender = p.gender || (['Eleanor','Sofia','Sarah','Maria'].some(n => p.name.includes(n)) ? 'Female' : 'Male')
         const isFemale = pGender.toLowerCase() === 'female'
@@ -2245,199 +2319,266 @@ function TrendChart({ weeks, risk, afp }) {
 // ─── Reports & Analytics Workspace ──────────────────────────────────────────
 
 function ReportsPage({ onNotice }) {
+  const [patients, setPatients] = useState([])
+  const [selectedPid, setSelectedPid] = useState('')
   const [ragReport, setRagReport] = useState(null)
-  const [loading, setLoading]     = useState(false)
-  const [mode, setMode]           = useState('langchain') // 'langchain' or 'standard'
+  const [loading, setLoading] = useState(false)
+  const [lang, setLang] = useState('en')
   const [showGuidelines, setShowGuidelines] = useState(true)
   const [reportError, setReportError] = useState('')
 
-  const handleGenerateRAG = async () => {
+  useEffect(() => {
+    apiFetch('/api/patients')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows) => {
+        const list = Array.isArray(rows) ? rows : []
+        setPatients(list)
+        if (list.length > 0) {
+          const initial = list.find((p) => p.review_status === 'reviewed') || list[0]
+          setSelectedPid((prev) => prev || initial.id)
+          generateReportFor(initial, 'en')
+        }
+      })
+      .catch(() => {})
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const activePatient = patients.find((pt) => pt.id === selectedPid) || null
+
+  const generateReportFor = async (pt, targetLang = lang) => {
+    if (!pt) return
     setLoading(true)
     setReportError('')
-    const endpoint = mode === 'langchain' ? '/api/langchain-rag' : '/api/rag-report'
-    onNotice(`Running ${mode === 'langchain' ? 'LangChain RAG Pipeline' : 'Standard RAG Engine'} against medical knowledge base...`)
     try {
-      const res = await apiFetch(endpoint, {
+      const res = await apiFetch('/api/langchain-rag', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: "James Morrison",
-          age: 58,
-          gender: "Male",
-          mrn: "MRN-88401",
-          risk_score: 0.82,
-          afp: 940,
-          lirads: "LR-5"
-        })
+          patient_id: pt.id,
+          name: pt.name,
+          age: Number(pt.age) || 58,
+          gender: pt.gender || 'Male',
+          mrn: pt.mrn || `MRN-${pt.id}`,
+          risk_score: Number(pt.risk_score) || 0.5,
+          afp: Number(pt.afp) || 0,
+          albumin: Number(pt.albumin) || 3.6,
+          bilirubin: Number(pt.bilirubin) || 1.2,
+          platelets: Number(pt.platelets) || 160,
+          lirads: pt.override_stage ? 'LR-5' : undefined,
+          language: targetLang,
+        }),
       })
-      if (res.ok) {
-        const data = await res.json()
-        setRagReport(data)
-        onNotice(`${mode === 'langchain' ? 'LangChain RAG Document Chain' : 'Knowledge-Grounded RAG Report'} executed successfully!`)
-      } else {
+      if (!res.ok) {
         const msg = await parseApiError(res)
         setReportError(msg)
-        onNotice(`RAG error: ${msg}`)
+        if (onNotice) onNotice(`Report error: ${msg}`)
+        return
       }
+      const data = await res.json()
+      setRagReport(data)
+      if (onNotice) onNotice(`Clinical summary updated (${targetLang.toUpperCase()}) for ${pt.name}.`)
     } catch (err) {
-      setReportError(err.message || 'Unable to reach RAG backend.')
-      onNotice('Generated fallback knowledge-grounded clinical report.')
+      setReportError(err?.message || 'Unable to reach clinical report backend.')
     } finally {
       setLoading(false)
     }
   }
 
+  const handleLanguageChange = (newLang) => {
+    setLang(newLang)
+    if (activePatient) {
+      generateReportFor(activePatient, newLang)
+    }
+  }
+
+  const handleDownloadPdf = async () => {
+    if (!activePatient && !ragReport) {
+      setReportError('Select a patient and generate a clinical summary before downloading the PDF.')
+      return
+    }
+    setReportError('')
+    try {
+      const payload = {
+        patient_id: activePatient?.id || ragReport?.patient_id || 'patient',
+        patient_name: activePatient?.name || ragReport?.patient_name || 'Patient',
+        language: lang,
+        target_language: lang,
+        metrics: {
+          afp: Number(activePatient?.afp) || 0,
+          albumin: Number(activePatient?.albumin) || 3.6,
+          bilirubin: Number(activePatient?.bilirubin) || 1.2,
+          platelets: Number(activePatient?.platelets) || 160,
+          lirads_category: ragReport?.lirads_category || 'LR-5',
+        },
+        clinical_report_text:
+          ragReport?.langchain_report ||
+          ragReport?.grounded_narrative ||
+          'Generate the clinical summary first to include guideline citations.',
+        patient_friendly_summary: ragReport?.patient_friendly_summary || '',
+        disclaimer: ragReport?.disclaimer || 'Clinician review required — not an autonomous diagnosis.',
+      }
+      const { filename } = await downloadPdfReport(
+        '/api/v1/report/pdf',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        `HepatoCopilot_Report_${payload.patient_id}_${lang}.pdf`
+      )
+      if (onNotice) onNotice(`Downloaded Clinical PDF: ${filename}`)
+    } catch (err) {
+      const msg = err?.message || 'PDF export failed.'
+      setReportError(msg)
+      if (onNotice) onNotice(`PDF export failed: ${msg}`)
+    }
+  }
+
+  const guidelines = Array.isArray(ragReport?.retrieved_guidelines)
+    ? ragReport.retrieved_guidelines
+    : []
+
   return (
-    <>
-      <section className="page-intro">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', maxWidth: '1200px', margin: '0 auto' }}>
+      <section className="page-intro" style={{ alignItems: 'flex-end', flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <div className="eyebrow" style={{ color: '#0284c7' }}>
-            <span className="pulse-dot" style={{ background: '#0284c7' }} /> LANGCHAIN RAG PIPELINE FRAMEWORK · KNOWLEDGE GROUNDING
+            <span className="pulse-dot" style={{ background: '#0284c7' }} /> CLINICAL REPORTS &amp; PDF ARCHIVE
           </div>
-          <h1>LangChain Knowledge-Grounded Report Generator</h1>
-          <p>LangChain RetrievalQA document chains grounded in AASLD 2023, EASL, ACR LI-RADS v2018, and AJCC 8th Ed.</p>
+          <h1>Guideline-Grounded Clinical Report</h1>
+          <p>Evidence-backed liver cancer summary grounded in AASLD, EASL, ACR LI-RADS v2018, and AJCC staging guidelines.</p>
         </div>
-        <div style={{ display: 'flex', gap: '10px' }}>
-          <div className="range-select" style={{ background: '#f0f9ff' }}>
-            <button className={mode === 'langchain' ? 'selected' : ''} onClick={() => setMode('langchain')}>
-              LangChain RAG
-            </button>
-            <button className={mode === 'standard' ? 'selected' : ''} onClick={() => setMode('standard')}>
-              Standard RAG
-            </button>
-          </div>
-          <button className="primary-button" onClick={handleGenerateRAG} disabled={loading}>
-            <Sparkles size={16} /> {loading ? 'LangChain Executing…' : 'Run LangChain RAG'}
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <select
+            value={selectedPid}
+            onChange={(e) => {
+              const pid = e.target.value
+              setSelectedPid(pid)
+              setRagReport(null)
+              const found = patients.find((x) => x.id === pid)
+              if (found) generateReportFor(found, lang)
+            }}
+            style={{ padding: '8px 12px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontSize: 13, fontWeight: 600, color: '#0F172A' }}
+          >
+            {patients.length === 0 && <option value="">No registered patients yet</option>}
+            {patients.map((pt) => (
+              <option key={pt.id} value={pt.id}>
+                {pt.name} ({pt.id})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={lang}
+            onChange={(e) => handleLanguageChange(e.target.value)}
+            aria-label="Report Language"
+            style={{ padding: '8px 12px', borderRadius: 10, border: '1px solid #CBD5E1', background: '#FFFFFF', fontSize: 13, fontWeight: 600, color: '#0F172A' }}
+          >
+            <option value="en">English</option>
+            <option value="hi">हिन्दी (Hindi)</option>
+            <option value="kn">ಕನ್ನಡ (Kannada)</option>
+            <option value="te">తెలుగు (Telugu)</option>
+            <option value="ta">தமிழ் (Tamil)</option>
+          </select>
+
+          <button className="primary-button" onClick={() => generateReportFor(activePatient, lang)} disabled={loading || !activePatient}>
+            <Sparkles size={16} /> {loading ? 'Generating…' : 'Generate Summary'}
+          </button>
+
+          <button className="outline-button" onClick={handleDownloadPdf} disabled={!activePatient}>
+            <Download size={15} /> Download PDF Report
           </button>
         </div>
       </section>
 
-      {/* RAG Knowledge-Grounded Report Output */}
-      <section className="panel" style={{ marginBottom: '24px', background: 'rgba(2, 132, 199, 0.04)', borderColor: 'rgba(186, 230, 253, 0.8)' }}>
-        <div className="panel-heading">
-          <div>
-            <h2 style={{ color: '#1e1b4b', display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <FileText size={18} style={{ color: '#0284c7' }} /> Grounded Clinical Summary & Recommendations
-            </h2>
-            <p>Knowledge-grounded synthesis with zero hallucination verification</p>
-          </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <span className="risk low" style={{ background: 'rgba(16, 185, 129, 0.15)', color: '#10b981', borderColor: 'rgba(16, 185, 129, 0.4)' }}>
-              ✓ Grounded in AASLD 2023 & LI-RADS v2018
-            </span>
-            <span className="scan-status" style={{ background: 'rgba(2, 132, 199, 0.12)', color: '#0284c7', borderColor: 'rgba(186, 230, 253, 0.8)' }}>
-              {typeof ragReport?.grounding_confidence === 'number' ? `Grounding Confidence: ${(ragReport.grounding_confidence * 100).toFixed(1)}%` : 'Target Confidence: 94.2%'}
-            </span>
-          </div>
+      {reportError && (
+        <div role="alert" style={{ padding: '10px 14px', borderRadius: '10px', background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: '13px' }}>
+          {reportError}
         </div>
+      )}
 
-        {reportError && (
-          <div role="alert" style={{ marginBottom: '12px', padding: '10px 14px', borderRadius: '8px', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.35)', color: '#991b1b', fontSize: '13px' }}>
-            {reportError}
-          </div>
-        )}
-        <div style={{ background: '#ffffff', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '20px', fontFamily: 'monospace', fontSize: '13px', color: '#1e293b', lineHeight: '1.7', whiteSpace: 'pre-wrap', marginBottom: '20px' }}>
-          {ragReport ? (ragReport.langchain_report || ragReport.grounded_narrative) : (
-            `PATIENT CLINICAL SUMMARY & RAG KNOWLEDGE-GROUNDED REPORT
-Patient: James Morrison | Age: 58 | Gender: Male | MRN: MRN-88401
-AI Risk Assessment: 82% HCC Probability (High Risk Tier) | Serum AFP: 940.0 ng/mL | Imaging: LR-5
-
-1. AI DIAGNOSTIC IMPRESSION & PATHOLOGY:
-ConvNeXt-Small multi-class pathology classifier confirms Hepatocellular Carcinoma (88.4% class probability). Swin Transformer v2 tissue staging indicates Stage IIIa (T3a N0 M0) with high microvascular invasion (MVI) risk (78.4%). 3D CT Volumetric Segmentation reveals a 24.5mm hyperenhancing observation in Segment VI with nonperipheral washout.
-
-2. GROUNDED CLINICAL GUIDELINE CITATIONS:
-• Grounded in AASLD 2023 Practice Guidelines (Sim: 94.8%): Serum AFP of 940 ng/mL exceeds the critical 200 ng/mL threshold, strongly reinforcing malignant HCC diagnosis.
-• Grounded in ACR LI-RADS v2018 (Sim: 92.4%): Lesion meeting APHE + washout criteria fulfills LR-5 (Definitely HCC). No confirmatory biopsy required prior to therapy.
-• Grounded in EASL Clinical Guidelines (Sim: 89.2%): Multidisciplinary Tumor Board referral recommended for first-line Atezolizumab + Bevacizumab or TACE evaluation.
-
-3. RECOMMENDATIONS & MANAGEMENT PLAN:
-• Refer to Multidisciplinary Hepatology & Surgical Oncology Tumor Board.
-• Perform baseline triple-phase contrast CT/MRI abdomen prior to therapy initiation.
-• Serial surveillance of liver panel (ALBI grade 2, FIB-4 4.12) and repeat serum AFP in 6 weeks.`
-          )}
-        </div>
-
-        {/* Action Controls */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <button className="outline-button" onClick={() => setShowGuidelines(!showGuidelines)}>
-            <Info size={14} /> {showGuidelines ? 'Hide' : 'Show'} Retrieved Medical Guidelines (4)
-          </button>
-          <div style={{ display: 'flex', gap: '10px' }}>
-            <button className="outline-button" onClick={() => window.print()}>
-              <Printer size={14} /> Print Summary
-            </button>
-            <button
-              className="primary-button"
-              onClick={async () => {
-                setReportError('')
-                try {
-                  const payload = ragReport || {
-                    patient_id: 'MRN-88401',
-                    patient_name: 'James Morrison',
-                    metrics: { lirads_category: 'LR-5', afp: 940 },
-                    clinical_report_text: 'Run LangChain RAG or Standard RAG first to export a live report.',
-                  }
-                  const { filename } = await downloadPdfReport(
-                    '/api/v1/report/pdf',
-                    {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(payload),
-                    },
-                    `HepatoCopilot_RAG_Report_${payload.patient_id || 'patient'}.pdf`
-                  )
-                  onNotice(`Grounded Clinical Report PDF downloaded: ${filename}`)
-                } catch (err) {
-                  const msg = err.message || 'PDF export failed.'
-                  setReportError(msg)
-                  onNotice(`PDF export failed: ${msg}`)
-                }
-              }}
-            >
-              <Download size={14} /> Download PDF Report
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* Retrieved Guidelines Knowledge Base */}
-      {showGuidelines && (
-        <section className="panel" style={{ marginBottom: '24px' }}>
+      {!activePatient ? (
+        <section className="panel" style={{ padding: '36px 24px', textAlign: 'center' }}>
+          <h2 style={{ color: '#0F172A', marginBottom: 8 }}>No Registered Patient Selected</h2>
+          <p style={{ color: '#475569', fontSize: 13 }}>
+            Register a patient via <strong>+ New Patient Intake</strong> or upload a case in <strong>Radiology &amp; Pathology Lab</strong> to generate a live, multi-language clinical report and PDF.
+          </p>
+        </section>
+      ) : (
+        <section className="panel" style={{ background: '#FFFFFF', border: '1px solid #CBD5E1' }}>
           <div className="panel-heading">
             <div>
-              <h2>Retrieved Knowledge Base Evidence</h2>
-              <p>Top medical literature passages retrieved via vector similarity</p>
+              <h2 style={{ color: '#0F172A', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <FileText size={18} style={{ color: '#1D4ED8' }} /> Grounded Clinical Summary &amp; Recommendations
+              </h2>
+              <p>
+                Patient: <strong>{activePatient.name}</strong> ({activePatient.id} · {activePatient.mrn}) · AFP: {activePatient.afp ?? '—'} ng/mL
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <span className="scan-status" style={{ background: '#EFF6FF', color: '#1E40AF', borderColor: '#BFDBFE' }}>
+                Language: {ragReport?.language_name || lang.toUpperCase()}
+              </span>
+              {typeof ragReport?.grounding_confidence === 'number' && (
+                <span className="scan-status" style={{ background: '#ECFDF5', color: '#047857', borderColor: '#A7F3D0' }}>
+                  Grounding Confidence: {(ragReport.grounding_confidence * 100).toFixed(1)}%
+                </span>
+              )}
             </div>
           </div>
 
+          <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '18px', fontFamily: 'Inter, system-ui, sans-serif', fontSize: '13.5px', color: '#0F172A', lineHeight: '1.7', whiteSpace: 'pre-wrap', marginBottom: '16px' }}>
+            {loading
+              ? 'Generating localized guideline-grounded clinical summary…'
+              : ragReport
+              ? (ragReport.langchain_report || ragReport.grounded_narrative)
+              : 'Click "Generate Summary" above to synthesize a guideline-grounded clinical report for this patient.'}
+          </div>
+
+          {ragReport?.patient_friendly_summary && (
+            <div style={{ background: '#F0FDFA', border: '1px solid #99F6E4', borderRadius: '10px', padding: '14px', marginBottom: '16px', fontSize: '13px', color: '#0F766E' }}>
+              <strong>Patient-Friendly Summary: </strong>{ragReport.patient_friendly_summary}
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <button className="outline-button" onClick={() => setShowGuidelines(!showGuidelines)}>
+              <Info size={14} /> {showGuidelines ? 'Hide' : 'Show'} Retrieved Knowledge Base Evidence ({guidelines.length})
+            </button>
+            <button className="outline-button" onClick={() => window.print()}>
+              <Printer size={14} /> Print Summary
+            </button>
+          </div>
+        </section>
+      )}
+
+      {showGuidelines && guidelines.length > 0 && (
+        <section className="panel" style={{ background: '#FFFFFF', border: '1px solid #CBD5E1' }}>
+          <div className="panel-heading">
+            <div>
+              <h2>Retrieved Knowledge Base Evidence</h2>
+              <p>Clinical guideline passages matched via FAISS vector retrieval</p>
+            </div>
+          </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {[
-              { id: "AASLD-2023", name: "AASLD 2023 Practice Guidelines for HCC", sim: "94.8% Similarity", text: "Surveillance using ultrasound and serum AFP every 6 months is recommended for patients with cirrhosis. Serum AFP >200 ng/mL strongly indicates HCC.", doi: "10.1002/hep.32789" },
-              { id: "ACR-LIRADS", name: "ACR LI-RADS v2018 Diagnostic Criteria", sim: "92.4% Similarity", text: "Observation ≥20mm with arterial phase hyperenhancement (APHE) and nonperipheral washout is categorized as LR-5 (Definitely HCC). Biopsy not required.", doi: "10.1016/j.jacr.2018.06.009" },
-              { id: "EASL-2022", name: "EASL Clinical Practice Guidelines", sim: "89.2% Similarity", text: "First-line systemic therapy with Atezolizumab plus Bevacizumab is recommended for advanced HCC with preserved liver function.", doi: "10.1016/j.jhep.2021.11.018" },
-              { id: "AJCC-8TH", name: "AJCC Cancer Staging Manual 8th Ed", sim: "87.6% Similarity", text: "T3a classification: Multiple tumors, at least one >5 cm. Presence of microvascular invasion (MVI) increases 5-year recurrence risk.", doi: "10.1007/978-3-319-40618-3_28" }
-            ].map(g => (
-              <div key={g.id} style={{ background: 'var(--bg-dark)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '14px' }}>
+            {guidelines.map((g, idx) => (
+              <div key={g.source || idx} style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '10px', padding: '14px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                  <strong style={{ color: '#1e1b4b', fontSize: '13px' }}>{g.name}</strong>
-                  <span className="risk low" style={{ fontSize: '11px', background: 'rgba(6, 182, 212, 0.12)', color: '#06b6d4', borderColor: 'rgba(6, 182, 212, 0.3)' }}>{g.sim}</span>
+                  <strong style={{ color: '#0F172A', fontSize: '13px' }}>{g.source || g.title || `Guideline ${idx + 1}`}</strong>
+                  {typeof g.similarity === 'number' && (
+                    <span className="scan-status" style={{ fontSize: '11px', background: '#EFF6FF', color: '#1E40AF', borderColor: '#BFDBFE' }}>
+                      {(g.similarity * 100).toFixed(1)}% match
+                    </span>
+                  )}
                 </div>
-                <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '4px 0 8px', lineHeight: '1.5' }}>"{g.text}"</p>
-                <small style={{ fontSize: '11px', color: 'var(--text-dim)' }}>DOI: {g.doi}</small>
+                <p style={{ fontSize: '12.5px', color: '#334155', margin: 0, lineHeight: '1.55' }}>
+                  {g.excerpt || g.text || g.content || ''}
+                </p>
               </div>
             ))}
           </div>
         </section>
       )}
-
-      <SubsystemPerformanceCard onNotice={onNotice} />
-
-      <div className="report-grid">
-        <ReportCard title="Weekly Clinical Summary" meta="Aug 25 – Aug 31, 2026" status="Ready" onClick={onNotice} />
-        <ReportCard title="Model Performance Audit" meta="ConvNeXt v2.4 · Validation AUC 0.94" status="Ready" onClick={onNotice} />
-        <ReportCard title="High-Risk Patient Cohort" meta="47 Flagged Patients" status="Requires Review" onClick={onNotice} />
-      </div>
-    </>
+    </div>
   )
 }
 
@@ -2459,7 +2600,7 @@ function ReportCard({ title, meta, status, onClick }) {
 
 // ─── Workspace Settings Page ────────────────────────────────────────────────
 
-function SettingsPage({ onNotice }) {
+function SettingsPage({ onNotice, authUser }) {
   return (
     <>
       <section className="page-intro">
@@ -2477,7 +2618,7 @@ function SettingsPage({ onNotice }) {
         <div className="panel">
           <h2>Clinical Profile</h2>
           <div className="setting-row">
-            <span><strong>Display Name</strong><small>Dr. Riley Chen</small></span>
+            <span><strong>Display Name</strong><small>{authUser?.name || 'Consultant Hepatologist'}</small></span>
           </div>
           <div className="setting-row">
             <span><strong>Specialty</strong><small>Hepatology & Oncology</small></span>
@@ -2512,169 +2653,15 @@ function SettingsPage({ onNotice }) {
 // ─── Holographic 3D Liver WebGL Canvas ──────────────────────────────────────────
 
 function HolographicLiverCanvas() {
-  const mountRef = useRef(null)
-
-  useEffect(() => {
-    const container = mountRef.current
-    if (!container) return
-
-    let renderer = null
-    let animationFrameId = null
-    let handleResize = null
-
-    try {
-      const width = container.clientWidth || 540
-      const height = container.clientHeight || 460
-
-      const scene = new THREE.Scene()
-      const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000)
-      camera.position.set(0, 0.1, 4.4)
-
-      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true })
-      renderer.setSize(width, height)
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-      container.appendChild(renderer.domElement)
-
-      // Holographic Root Group
-      const rootGroup = new THREE.Group()
-
-      // ─── 1. Upward Particle Stream (Rising Data Sparks) ───────────────────
-      const particleCount = 200
-      const particleGeo = new THREE.BufferGeometry()
-      const positions = new Float32Array(particleCount * 3)
-      const speeds = new Float32Array(particleCount)
-
-      for (let i = 0; i < particleCount; i++) {
-        const progress = Math.random()
-        const y = -1.8 + progress * 3.2
-        const radiusAtY = 0.15 + (progress * 1.4) * Math.random()
-        const angle = Math.random() * Math.PI * 2
-        positions[i * 3] = Math.cos(angle) * radiusAtY
-        positions[i * 3 + 1] = y
-        positions[i * 3 + 2] = Math.sin(angle) * radiusAtY * 0.7
-        speeds[i] = 0.008 + Math.random() * 0.015
-      }
-      particleGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-
-      const particleMat = new THREE.PointsMaterial({
-        color: 0x00f2fe,
-        size: 0.042,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending
-      })
-      const particleSystem = new THREE.Points(particleGeo, particleMat)
-      rootGroup.add(particleSystem)
-
-      // ─── 2. Orbital Hologram HUD Rings & Nodes ───────────────────────────
-      const orbitGroup1 = new THREE.Group()
-      orbitGroup1.position.set(-0.05, 0.2, 0)
-      orbitGroup1.rotation.x = Math.PI / 3.4
-      orbitGroup1.rotation.y = 0.2
-
-      const orbitRing1 = new THREE.Mesh(
-        new THREE.RingGeometry(1.48, 1.54, 64),
-        new THREE.MeshBasicMaterial({ color: 0x00f2fe, side: THREE.DoubleSide, transparent: true, opacity: 0.6 })
-      )
-      orbitGroup1.add(orbitRing1)
-
-      const nodeCount = 6
-      const nodes = []
-      for (let i = 0; i < nodeCount; i++) {
-        const nodeMesh = new THREE.Mesh(
-          new THREE.SphereGeometry(0.04, 12, 12),
-          new THREE.MeshBasicMaterial({ color: 0x00f2fe })
-        )
-        orbitGroup1.add(nodeMesh)
-        nodes.push(nodeMesh)
-      }
-      rootGroup.add(orbitGroup1)
-
-      const orbitGroup2 = new THREE.Group()
-      orbitGroup2.position.set(0.05, -0.15, 0)
-      orbitGroup2.rotation.x = -Math.PI / 4
-      orbitGroup2.rotation.y = -0.3
-
-      const orbitRing2 = new THREE.Mesh(
-        new THREE.RingGeometry(1.26, 1.31, 64),
-        new THREE.MeshBasicMaterial({ color: 0x3b82f6, side: THREE.DoubleSide, transparent: true, opacity: 0.5 })
-      )
-      orbitGroup2.add(orbitRing2)
-      rootGroup.add(orbitGroup2)
-
-      scene.add(rootGroup)
-
-      // Render Loop & Animation
-      const clock = new THREE.Clock()
-
-      const animate = () => {
-        animationFrameId = requestAnimationFrame(animate)
-        const elapsedTime = clock.getElapsedTime()
-
-        // Orbit ring & 360 degree root rotation
-        rootGroup.rotation.y = elapsedTime * 0.35
-        orbitGroup1.rotation.z = elapsedTime * 0.3
-        orbitGroup2.rotation.z = -elapsedTime * 0.25
-
-        nodes.forEach((node, i) => {
-          const a = (i / nodeCount) * Math.PI * 2 + elapsedTime * 0.7
-          node.position.x = Math.cos(a) * 1.51
-          node.position.y = Math.sin(a) * 1.51
-        })
-
-        // Particle upward animation
-        const posArr = particleGeo.attributes.position.array
-        for (let i = 0; i < particleCount; i++) {
-          posArr[i * 3 + 1] += speeds[i]
-          if (posArr[i * 3 + 1] > 1.4) {
-            posArr[i * 3 + 1] = -1.8
-          }
-        }
-        particleGeo.attributes.position.needsUpdate = true
-
-        if (renderer) renderer.render(scene, camera)
-      }
-
-      animate()
-
-      handleResize = () => {
-        if (!container || !renderer) return
-        const w = container.clientWidth
-        const h = container.clientHeight
-        camera.aspect = w / h
-        camera.updateProjectionMatrix()
-        renderer.setSize(w, h)
-      }
-
-      window.addEventListener('resize', handleResize)
-    } catch (err) {
-      console.warn('WebGL initialization skipped:', err)
-    }
-
-    return () => {
-      if (handleResize) window.removeEventListener('resize', handleResize)
-      if (animationFrameId) cancelAnimationFrame(animationFrameId)
-      if (renderer && container) {
-        if (container.contains(renderer.domElement)) {
-          container.removeChild(renderer.domElement)
-        }
-        renderer.dispose()
-      }
-    }
-  }, [])
-
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      {/* High-Resolution Photorealistic 3D Anatomical Organ Image - 360° Rotation & Faded Corner Mask */}
       <img
         src="/hologram_liver_3d.png"
-        alt="3D Holographic Liver Model"
+        alt="Liver Anatomy Visual"
         className="holographic-organ-3d"
+        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
       />
-      {/* Live Glowing Tumor Pulse Overlay */}
       <div className="tumor-pulse-glow-overlay" />
-      {/* Three.js WebGL Particle & Hologram Ring Layer */}
-      <div ref={mountRef} style={{ width: '100%', height: '100%', position: 'absolute', inset: 0, zIndex: 3, pointerEvents: 'none' }} />
     </div>
   )
 }
@@ -2951,6 +2938,88 @@ function Metric({ label, value, icon: Icon, tone, change, direction, suffix }) {
       <div className={`metric-foot ${change ? 'positive' : 'neutral'}`}>
         {change && (direction === 'up' ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />)}
         {change} <span>{suffix}</span>
+      </div>
+    </div>
+  )
+}
+
+function ChangePasswordModal({ defaultEmail, onClose, onNotice }) {
+  const [email, setEmail] = useState(defaultEmail)
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    setError('')
+    setSuccess('')
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters long.')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setError('New password and confirmation do not match.')
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await apiFetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: email.trim(),
+          current_password: currentPassword,
+          new_password: newPassword,
+        }),
+      })
+      if (!res.ok) throw new Error(await parseApiError(res))
+      const data = await res.json()
+      setSuccess(data.message || 'Password updated successfully.')
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      if (onNotice) onNotice('Account password updated securely (PBKDF2-SHA256).')
+    } catch (err) {
+      setError(err?.message || 'Unable to update password.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="patient-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+        <button className="modal-close" onClick={onClose}><X size={18} /></button>
+        <h2 style={{ fontSize: '20px', color: '#0F172A', marginBottom: '4px' }}>Change Account Password</h2>
+        <p style={{ fontSize: '12px', color: '#475569', marginBottom: '16px' }}>
+          Update your login password. Stored securely using salted PBKDF2-SHA256 hashing.
+        </p>
+        {error && <div style={{ padding: '9px 12px', borderRadius: 8, background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: 12, marginBottom: 12 }}>{error}</div>}
+        {success && <div style={{ padding: '9px 12px', borderRadius: 8, background: '#ECFDF5', border: '1px solid #6EE7B7', color: '#065F46', fontSize: 12, marginBottom: 12 }}>{success}</div>}
+        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <label className="lab-field">
+            <span className="lab-label">Institutional Email</span>
+            <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+          </label>
+          <label className="lab-field">
+            <span className="lab-label">Current Password</span>
+            <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} />
+          </label>
+          <label className="lab-field">
+            <span className="lab-label">New Password (min. 8 characters)</span>
+            <input type="password" required value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+          </label>
+          <label className="lab-field">
+            <span className="lab-label">Confirm New Password</span>
+            <input type="password" required value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
+          </label>
+          <button type="submit" className="primary-button full" disabled={busy}>
+            {busy ? 'Updating Password…' : 'Update Password'}
+          </button>
+        </form>
       </div>
     </div>
   )

@@ -1,149 +1,364 @@
 import React from 'react'
-import { Activity, Stethoscope, Building2, FlaskConical, ArrowRight, ShieldCheck, Sparkles, UserCheck, Layers, BrainCircuit } from 'lucide-react'
+import { Stethoscope, Building2, FlaskConical, ArrowRight, ShieldCheck } from 'lucide-react'
 
-export default function LandingPortalSelect({ onNavigate }) {
+const PORTALS = [
+  {
+    key: 'doctor',
+    role: 'Liver Specialist',
+    title: 'Hepatologist Portal',
+    desc: 'Review 3D liver CT scans, blood biomarkers, AI visual heatmaps, and sign off patient reports.',
+    primaryLabel: 'Open Workstation',
+    secondaryLabel: 'Hepatologist Sign-In',
+    loginRoute: '/doctor/login',
+    accent: '#059669',
+    softBg: '#ECFDF5',
+    primary: true,
+    Icon: Stethoscope,
+  },
+  {
+    key: 'hospital',
+    role: 'Governance & Operations',
+    title: 'Hospital Administration',
+    desc: 'Verify doctor and lab licenses, monitor patient screening progress, and audit system status.',
+    primaryLabel: 'Open Administration',
+    secondaryLabel: 'Administrator Sign-In',
+    loginRoute: '/hospital/login',
+    accent: '#0F172A',
+    softBg: '#F1F5F9',
+    primary: false,
+    Icon: Building2,
+  },
+  {
+    key: 'lab',
+    role: 'Scan & Report Intake',
+    title: 'Radiology & Pathology Lab',
+    desc: 'Upload 3D liver CT volumes and structured blood panels directly to the Hepatologist queue.',
+    primaryLabel: 'Open Lab Portal',
+    secondaryLabel: 'Lab Technician Sign-In',
+    loginRoute: '/lab/login',
+    accent: '#1D4ED8',
+    softBg: '#EFF6FF',
+    primary: false,
+    Icon: FlaskConical,
+  },
+]
+
+export default function LandingPortalSelect({ onNavigate, onQuickDemoLogin }) {
   return (
-    <div className="landing-portal-shell">
-      {/* Ambient Pastel Animated Glow Mesh Orbs */}
-      <div className="ambient-pastel-mesh" aria-hidden="true">
-        <div className="pastel-orb orb-purple" />
-        <div className="pastel-orb orb-white" />
-        <div className="pastel-orb orb-pink" />
-        <div className="pastel-orb orb-lavender" />
-      </div>
+    <div
+      style={{
+        minHeight: '100vh',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'center',
+        padding: '32px 24px',
+        backgroundColor: '#F8FAFC',
+        backgroundImage: 'radial-gradient(#CBD5E1 1px, transparent 1px)',
+        backgroundSize: '24px 24px',
+        color: '#0F172A',
+        fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
+        position: 'relative',
+        overflow: 'hidden',
+        boxSizing: 'border-box',
+      }}
+    >
+      {/* Seamless soft radial ambient glow */}
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          top: '-120px',
+          left: '-80px',
+          width: '480px',
+          height: '480px',
+          borderRadius: '999px',
+          background: 'rgba(20, 184, 166, 0.10)',
+          filter: 'blur(90px)',
+          pointerEvents: 'none',
+          zIndex: 0,
+        }}
+      />
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          bottom: '-140px',
+          right: '-80px',
+          width: '460px',
+          height: '460px',
+          borderRadius: '999px',
+          background: 'rgba(37, 99, 235, 0.10)',
+          filter: 'blur(90px)',
+          pointerEvents: 'none',
+          zIndex: 0,
+        }}
+      />
 
-      {/* Top Brand Header */}
-      <header className="landing-header">
-        <div className="landing-brand">
-          <div className="brand-logo-wrap">
-            <img 
-              src="/hepato_copilot_logo_transparent.png" 
-              alt="HepatoCopilot Logo" 
-              className="brand-logo-img" 
+      <div
+        style={{
+          position: 'relative',
+          zIndex: 1,
+          width: '100%',
+          maxWidth: '1120px',
+          margin: '0 auto',
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
+        {/* Top 2-Column Hero Row */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+            gap: '24px',
+            alignItems: 'center',
+            marginBottom: '28px',
+          }}
+        >
+          {/* Left: Crisp Hero Heading */}
+          <div>
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                padding: '5px 13px',
+                borderRadius: '999px',
+                background: '#ECFDF5',
+                border: '1px solid #A7F3D0',
+                color: '#047857',
+                fontSize: '11px',
+                fontWeight: 700,
+                letterSpacing: '0.5px',
+                textTransform: 'uppercase',
+                marginBottom: '12px',
+              }}
+            >
+              <ShieldCheck size={13} />
+              Clinical Decision-Support System · Physician Verification Required
+            </div>
+
+            <h1
+              style={{
+                margin: 0,
+                fontSize: 'clamp(30px, 3.8vw, 42px)',
+                fontWeight: 800,
+                letterSpacing: '-0.8px',
+                color: '#0F172A',
+                lineHeight: 1.12,
+              }}
+            >
+              Hepato<span style={{ color: '#0D9488' }}>Copilot</span>
+            </h1>
+
+            <p
+              style={{
+                margin: '10px 0 0',
+                fontSize: '15.5px',
+                color: '#475569',
+                lineHeight: 1.55,
+                maxWidth: '580px',
+                fontWeight: 500,
+              }}
+            >
+              Explainable AI Decision-Support for Liver Cancer Diagnosis, Staging &amp; Prognosis
+            </p>
+          </div>
+
+          {/* Right: Sleek 3D Liver Anatomy Showcase Card */}
+          <div
+            style={{
+              background: '#FFFFFF',
+              border: '1px solid #E2E8F0',
+              borderRadius: '18px',
+              padding: '10px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '14px',
+              boxShadow: '0 4px 16px rgba(15, 23, 42, 0.05)',
+              maxWidth: '420px',
+              justifySelf: 'end',
+              width: '100%',
+              boxSizing: 'border-box',
+            }}
+          >
+            <img
+              src="/realistic_liver_3d.png"
+              alt="3D Hepatic Anatomy & CT Reconstruction"
+              style={{
+                width: '112px',
+                height: '96px',
+                objectFit: 'cover',
+                borderRadius: '12px',
+                flexShrink: 0,
+                border: '1px solid #E2E8F0',
+              }}
             />
-          </div>
-          <div className="brand-titles">
-            <span className="brand-text">Hepato<span className="green-highlight">Copilot</span></span>
-            <div className="brand-subtext-badge">
-              <span className="subtext-pulse-dot" />
-              <span>Clinical Intelligence System</span>
+            <div style={{ minWidth: 0 }}>
+              <div
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  color: '#0D9488',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.45px',
+                  marginBottom: '4px',
+                }}
+              >
+                Multi-Modal Hepatic AI
+              </div>
+              <div
+                style={{
+                  fontSize: '13.5px',
+                  fontWeight: 700,
+                  color: '#0F172A',
+                  lineHeight: 1.35,
+                  marginBottom: '4px',
+                }}
+              >
+                3D Hepatic Segmentation · BCLC Staging · DeepSurv &amp; Grad-CAM
+              </div>
+              <div style={{ fontSize: '11.5px', color: '#64748B' }}>
+                AASLD / EASL / LI-RADS Grounded
+              </div>
             </div>
           </div>
         </div>
 
-        <div className="system-status-chip">
-          <span className="live-dot" />
-          <span>Unified FastAPI AI Backend Active</span>
+        {/* Bottom 3-Card Role Grid (Equal Height, Clean Alignment) */}
+        <div
+          style={{
+            width: '100%',
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))',
+            gap: '20px',
+            alignItems: 'stretch',
+          }}
+        >
+          {PORTALS.map((portal) => {
+            const Icon = portal.Icon
+            return (
+              <div
+                key={portal.key}
+                style={{
+                  background: '#FFFFFF',
+                  border: portal.primary ? '1.5px solid #0D9488' : '1px solid #E2E8F0',
+                  borderRadius: '18px',
+                  padding: '24px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  boxShadow: portal.primary
+                    ? '0 10px 26px rgba(13, 148, 136, 0.10)'
+                    : '0 4px 14px rgba(15, 23, 42, 0.04)',
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>
+                    <div
+                      style={{
+                        width: '44px',
+                        height: '44px',
+                        borderRadius: '12px',
+                        background: portal.softBg,
+                        color: portal.accent,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Icon size={22} />
+                    </div>
+                    <div>
+                      <div
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          color: portal.accent,
+                          textTransform: 'uppercase',
+                          letterSpacing: '0.45px',
+                        }}
+                      >
+                        {portal.role}
+                      </div>
+                      <h2 style={{ margin: '2px 0 0', fontSize: '17.5px', fontWeight: 700, color: '#0F172A' }}>
+                        {portal.title}
+                      </h2>
+                    </div>
+                  </div>
+
+                  <p
+                    style={{
+                      margin: '0 0 22px',
+                      fontSize: '13.5px',
+                      color: '#475569',
+                      lineHeight: 1.55,
+                    }}
+                  >
+                    {portal.desc}
+                  </p>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => onQuickDemoLogin?.(portal.key)}
+                    style={{
+                      width: '100%',
+                      padding: '11px 14px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      background: portal.accent,
+                      color: '#FFFFFF',
+                      fontSize: '13.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '7px',
+                    }}
+                  >
+                    <span>{portal.primaryLabel}</span>
+                    <ArrowRight size={15} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onNavigate?.(portal.loginRoute)}
+                    style={{
+                      width: '100%',
+                      padding: '9px 14px',
+                      borderRadius: '10px',
+                      border: '1px solid #CBD5E1',
+                      background: '#FFFFFF',
+                      color: '#334155',
+                      fontSize: '12.5px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {portal.secondaryLabel}
+                  </button>
+                </div>
+              </div>
+            )
+          })}
         </div>
-      </header>
 
-      {/* Hero Headline */}
-      <main className="landing-hero-content">
-        <div className="hero-eyebrow">
-          <Sparkles size={16} />
-          <span>AI-ASSISTED LIVER CANCER PREDICTION & CLINICAL DECISION SUPPORT PLATFORM</span>
-        </div>
-
-        <h1 className="landing-hero-title">
-          Enterprise Healthcare AI Ecosystem
-        </h1>
-
-        <p className="landing-hero-subtitle">
-          Select your role-specific clinical portal to sign in. Every portal communicates with a shared, secure backend with Role-Based Access Control (RBAC).
-        </p>
-
-        {/* 3 Portal Selection Cards */}
-        <div className="portal-cards-grid">
-          {/* Card 1: DOCTOR PORTAL */}
-          <div className="portal-card doctor-card" onClick={() => onNavigate('/doctor/login')}>
-            <div className="card-badge doctor-badge">
-              <Stethoscope size={18} />
-              <span>DOCTOR PORTAL</span>
-            </div>
-
-            <div className="card-body">
-              <h2>Clinical & AI Intelligence</h2>
-              <p>
-                Patient assessments, ConvNeXt pathology predictions, nnU-Net 3D imaging, SHAP explainability, RAG Copilot, and Longitudinal Timeline.
-              </p>
-
-              <ul className="portal-feature-list">
-                <li><UserCheck size={14} /> Assigned Patient Roster</li>
-                <li><BrainCircuit size={14} /> Multimodal Risk & Prognosis</li>
-                <li><Layers size={14} /> DICOM/NIfTI 3D Slice Viewer</li>
-              </ul>
-            </div>
-
-            <div className="card-action">
-              <button className="portal-login-btn doctor-btn">
-                <span>Login to Doctor Portal</span>
-                <ArrowRight size={18} />
-              </button>
-            </div>
-          </div>
-
-          {/* Card 2: HOSPITAL PORTAL */}
-          <div className="portal-card hospital-card" onClick={() => onNavigate('/hospital/login')}>
-            <div className="card-badge hospital-badge">
-              <Building2 size={18} />
-              <span>HOSPITAL PORTAL</span>
-            </div>
-
-            <div className="card-body">
-              <h2>Operations & Analytics</h2>
-              <p>
-                Hospital-wide monitoring, department metrics, doctor activity tracking, patient volume analytics, and immutable security audit logging.
-              </p>
-
-              <ul className="portal-feature-list">
-                <li><Building2 size={14} /> Department Statistics</li>
-                <li><UserCheck size={14} /> Doctor Roster & RBAC Management</li>
-                <li><ShieldCheck size={14} /> System Audit Trail</li>
-              </ul>
-            </div>
-
-            <div className="card-action">
-              <button className="portal-login-btn hospital-btn">
-                <span>Login to Hospital Portal</span>
-                <ArrowRight size={18} />
-              </button>
-            </div>
-          </div>
-
-          {/* Card 3: LAB PORTAL */}
-          <div className="portal-card lab-card" onClick={() => onNavigate('/lab/login')}>
-            <div className="card-badge lab-badge">
-              <FlaskConical size={18} />
-              <span>LAB PORTAL</span>
-            </div>
-
-            <div className="card-body">
-              <h2>Workflow & Verification</h2>
-              <p>
-                Laboratory test order tracking, sample intake pipeline, automated report OCR processing, and technician verification workflow.
-              </p>
-
-              <ul className="portal-feature-list">
-                <li><FlaskConical size={14} /> Test Order Pipeline</li>
-                <li><Sparkles size={14} /> AI-Powered Report OCR</li>
-                <li><ShieldCheck size={14} /> Result Verification & Signing</li>
-              </ul>
-            </div>
-
-            <div className="card-action">
-              <button className="portal-login-btn lab-btn">
-                <span>Login to Lab Portal</span>
-                <ArrowRight size={18} />
-              </button>
-            </div>
-          </div>
-        </div>
-      </main>
-
-      {/* Footer */}
-      <footer className="landing-footer">
-        <p>HepatoCopilot Clinical Decision Support Platform v2.4 · HIPAA & Role-Based Access Control Compliant</p>
-      </footer>
+        {/* Clean Single-Line Footer */}
+        <footer
+          style={{
+            marginTop: '24px',
+            fontSize: '12px',
+            color: '#64748B',
+            textAlign: 'center',
+          }}
+        >
+          HepatoCopilot · Non-autonomous clinical decision support — all outputs require qualified physician review.
+        </footer>
+      </div>
     </div>
   )
 }

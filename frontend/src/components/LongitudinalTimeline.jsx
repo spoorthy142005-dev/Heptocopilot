@@ -9,6 +9,15 @@ import {
 
 import { apiFetch, downloadPdfReport, parseApiError } from '../apiClient'
 
+function formatBase64Png(raw) {
+  if (!raw || typeof raw !== 'string') return ''
+  const cleaned = raw.replace(/\s+/g, '')
+  if (!cleaned) return ''
+  if (/^https?:\/\/|^\//i.test(cleaned)) return cleaned
+  const payload = cleaned.replace(/^(?:data:image\/[^;]+;base64,)+/i, '')
+  return payload ? `data:image/png;base64,${payload}` : ''
+}
+
 const CATEGORIES = [
   { key: 'all', label: 'All Events', color: '#00f2fe', icon: CalendarDays },
   { key: 'registration', label: 'Registration', color: '#3b82f6', icon: User },
@@ -33,7 +42,9 @@ const BIOMARKER_CONFIGS = [
   { key: 'creatinine', label: 'Creatinine', unit: 'mg/dL', color: '#64748b', ref: '0.6 - 1.2 mg/dL' }
 ]
 
-export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice }) {
+export default function LongitudinalTimeline({ patientId = '', onSelectPatientId, onNotice }) {
+  const [patients, setPatients]             = useState([])
+  const [activePid, setActivePid]           = useState(patientId || '')
   const [data, setData]                     = useState(null)
   const [loading, setLoading]               = useState(true)
   const [error, setError]                   = useState('')
@@ -57,12 +68,34 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
   // Selected Biomarkers for Longitudinal Line Graph
   const [activeBiomarkers, setActiveBiomarkers] = useState(['afp', 'albumin', 'alt'])
 
+  // Load real patient list from SQLite and pick active/first patient
+  useEffect(() => {
+    apiFetch('/api/patients')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows) => {
+        const list = Array.isArray(rows) ? rows : []
+        setPatients(list)
+        setActivePid((prev) => {
+          if (patientId && list.some((p) => p.id === patientId)) return patientId
+          if (prev && list.some((p) => p.id === prev)) return prev
+          const first = list.find((p) => p.review_status === 'reviewed') || list[0]
+          return first ? first.id : ''
+        })
+      })
+      .catch(() => {})
+  }, [patientId])
+
   // Fetch timeline data from FastAPI backend
-  const fetchTimeline = async () => {
+  const fetchTimeline = async (targetPid = activePid) => {
+    if (!targetPid) {
+      setLoading(false)
+      setData(null)
+      return
+    }
     setLoading(true)
     setError('')
     try {
-      let url = `/api/patients/${patientId}/timeline`
+      let url = `/api/patients/${targetPid}/timeline`
       const params = new URLSearchParams()
       if (searchQuery) params.append('q', searchQuery)
       if (selectedCategory !== 'all') params.append('category', selectedCategory)
@@ -91,8 +124,8 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
   }
 
   useEffect(() => {
-    fetchTimeline()
-  }, [patientId, selectedCategory, selectedDoctor])
+    if (activePid) fetchTimeline(activePid)
+  }, [activePid, selectedCategory, selectedDoctor]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Extract unique doctors for filter dropdown
   const doctorsList = useMemo(() => {
@@ -117,17 +150,14 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
         if (!matchTitle && !matchSum && !matchDoc && !matchSrc) return false
       }
       if (dateRange === '30d') {
-        const d = new Date(ev.date)
-        const cutoff = new Date('2026-08-14')
-        if (d < cutoff) return false
+        const d = new Date(ev.timestamp || ev.date)
+        if (d < new Date(Date.now() - 30 * 86400000)) return false
       } else if (dateRange === '90d') {
-        const d = new Date(ev.date)
-        const cutoff = new Date('2026-06-14')
-        if (d < cutoff) return false
+        const d = new Date(ev.timestamp || ev.date)
+        if (d < new Date(Date.now() - 90 * 86400000)) return false
       } else if (dateRange === '1y') {
-        const d = new Date(ev.date)
-        const cutoff = new Date('2025-09-14')
-        if (d < cutoff) return false
+        const d = new Date(ev.timestamp || ev.date)
+        if (d < new Date(Date.now() - 365 * 86400000)) return false
       }
       return true
     })
@@ -137,10 +167,10 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
   const labHistory = useMemo(() => {
     if (!data?.events) return []
     return data.events
-      .filter(e => e.category === 'lab_test' && e.labs)
+      .filter(e => e.labs && Object.keys(e.labs).length > 0)
       .map(e => ({
-        date: e.date.split(' ')[0],
-        timestamp: e.timestamp,
+        date: (e.date || '').split(' ')[0],
+        timestamp: e.timestamp || '',
         ...e.labs
       }))
       .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
@@ -182,7 +212,7 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
     if (!newNoteText.trim()) return
     setSubmittingNote(true)
     try {
-      const res = await apiFetch(`/api/patients/${patientId}/notes`, {
+      const res = await apiFetch(`/api/patients/${activePid}/notes`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -206,7 +236,7 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
   // PDF Export Handler
   const handleExportPDF = async () => {
     try {
-      const { filename } = await downloadPdfReport(`/api/patients/${patientId}/timeline/pdf`, { method: 'GET' }, `HepatoCopilot_Timeline_${patientId}.pdf`)
+      const { filename } = await downloadPdfReport(`/api/patients/${activePid}/timeline/pdf`, { method: 'GET' }, `HepatoCopilot_Timeline_${activePid}.pdf`)
       if (onNotice) onNotice(`Downloaded timeline PDF: ${filename}`)
     } catch (err) {
       setError(err.message || 'Failed to export timeline PDF')
@@ -234,7 +264,7 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
     )
   }
 
-  const patient = data?.patient || { name: 'James Morrison', age: 58, gender: 'Male', mrn: 'MRN-88401', risk_tier: 'High' }
+  const patient = data?.patient || { name: activePid ? `Patient ${activePid}` : 'No patient selected', age: '—', gender: '—', mrn: '—', risk_tier: 'Pending' }
   const summary = data?.summary || {}
 
   // Scans selected for Compare Modal
@@ -243,44 +273,72 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
 
   return (
     <div className="longitudinal-timeline-container">
+      {/* Live Patient Case Selector Bar */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 14, padding: '12px 16px', marginBottom: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: 13, color: '#0F172A' }}>Patient Case:</strong>
+          <select
+            value={activePid}
+            onChange={(e) => {
+              const nextPid = e.target.value
+              setActivePid(nextPid)
+              if (onSelectPatientId) onSelectPatientId(nextPid)
+            }}
+            style={{ padding: '7px 12px', borderRadius: 9, border: '1px solid #CBD5E1', background: '#F8FAFC', fontSize: 13, fontWeight: 600, color: '#0F172A' }}
+          >
+            {patients.length === 0 && <option value="">No registered patients yet</option>}
+            {patients.map((pt) => (
+              <option key={pt.id} value={pt.id}>
+                {pt.name} ({pt.id}) · {pt.review_status === 'reviewed' ? 'Reviewed' : 'In Queue'}
+              </option>
+            ))}
+          </select>
+        </div>
+        {patient.mrn && patient.mrn !== '—' && (
+          <div style={{ fontSize: 12, color: '#475569' }}>
+            {patient.mrn} · {patient.gender} · {patient.age} y/o · Risk: <strong>{patient.risk_tier}</strong>
+          </div>
+        )}
+      </div>
+
       {/* ─── 1. DISEASE JOURNEY SUMMARY HEADER ────────────────────────────── */}
       <section className="disease-journey-summary-bar">
         <div className="summary-metric-box">
           <span className="metric-label">First Assessment</span>
-          <strong className="metric-val">{summary.first_assessment || '2025-09-15'}</strong>
-          <small className="metric-sub">Surveillance Program Intake</small>
+          <strong className="metric-val">{summary.first_assessment || 'No records yet'}</strong>
+          <small className="metric-sub">Patient Intake Date</small>
         </div>
 
         <div className="summary-metric-box">
           <span className="metric-label">Latest Assessment</span>
-          <strong className="metric-val cyan-text">{summary.latest_assessment || '2026-09-10'}</strong>
-          <small className="metric-sub">Multi-Disciplinary Tumor Board</small>
+          <strong className="metric-val cyan-text">{summary.latest_assessment || 'No records yet'}</strong>
+          <small className="metric-sub">Most Recent Clinical Event</small>
         </div>
 
         <div className="summary-metric-box">
-          <span className="metric-label">Latest CT/MRI Scan</span>
-          <strong className="metric-val">{summary.latest_scan || '2026-06-20'}</strong>
-          <small className="metric-sub">Post-TACE Triphasic CT</small>
+          <span className="metric-label">Latest CT Scan</span>
+          <strong className="metric-val">{summary.latest_scan || 'No scans recorded yet'}</strong>
+          <small className="metric-sub">3D Hepatic CT Volume</small>
         </div>
 
         <div className="summary-metric-box">
-          <span className="metric-label">Longitudinal Tumor Trend</span>
+          <span className="metric-label">Tumor Trend</span>
           <strong className="metric-val coral-text" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <TrendingUp size={18} /> {summary.tumor_trend || '+14.3% Increase'}
+            <TrendingUp size={18} /> {summary.tumor_trend || 'No scans recorded yet'}
           </strong>
-          <small className="metric-sub">{summary.tumor_volume_trend || '+14.1% Volume Growth'}</small>
+          <small className="metric-sub">{summary.tumor_volume_trend || 'Upload a 3D CT scan'}</small>
         </div>
 
         <div className="summary-metric-box">
-          <span className="metric-label">Latest AI Risk Prediction</span>
-          <strong className="metric-val purple-text">{summary.latest_ai_risk || '0.8842 (LR-5)'}</strong>
-          <small className="metric-sub">ConvNeXt + Swin Transformer</small>
+          <span className="metric-label">Latest AI Risk</span>
+          <strong className="metric-val purple-text">{summary.latest_ai_risk || 'Pending analysis'}</strong>
+          <small className="metric-sub">BCLC Stage &amp; Risk Tier</small>
         </div>
 
         <div className="summary-metric-box">
-          <span className="metric-label">Last Follow-up</span>
-          <strong className="metric-val green-text">{summary.last_followup || '2026-09-10'}</strong>
-          <small className="metric-sub">Dr. Riley Chen (Oncology)</small>
+          <span className="metric-label">Last Follow-Up</span>
+          <strong className="metric-val green-text">{summary.last_followup || 'No records yet'}</strong>
+          <small className="metric-sub">{patient.name}</small>
         </div>
       </section>
 
@@ -445,10 +503,21 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
                   </div>
                 </div>
 
-                {scan.thumbnail && (
-                  <div className="scan-thumb-wrap">
-                    <img src={scan.thumbnail} alt={scan.title} />
-                    <span className="modality-tag">{scan.modality}</span>
+                {(scan.ct_preview_png || scan.gradcam_preview_png || scan.thumbnail) && (
+                  <div className="scan-thumb-wrap" style={{ background: '#0B1120', borderRadius: 10, overflow: 'hidden', position: 'relative', display: 'grid', gridTemplateColumns: scan.gradcam_preview_png ? '1fr 1fr' : '1fr', gap: 2 }}>
+                    <img
+                      src={formatBase64Png(scan.ct_preview_png || scan.thumbnail)}
+                      alt={scan.title}
+                      style={{ width: '100%', height: 144, objectFit: 'contain', display: 'block', background: '#0B1120' }}
+                    />
+                    {scan.gradcam_preview_png && (
+                      <img
+                        src={formatBase64Png(scan.gradcam_preview_png)}
+                        alt={`${scan.title} Grad-CAM`}
+                        style={{ width: '100%', height: 144, objectFit: 'contain', display: 'block', background: '#0B1120' }}
+                      />
+                    )}
+                    <span className="modality-tag">{scan.modality || '3D Hepatic CT'}</span>
                   </div>
                 )}
               </div>
@@ -617,7 +686,7 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
                   <p className="doc">{scanA.doctor}</p>
 
                   <div className="compare-img-box">
-                    <img src={scanA.thumbnail || '/ct_scans/james_morrison_ct.jpg'} alt="Scan A" />
+                    <img src={formatBase64Png(scanA.ct_preview_png || scanA.thumbnail)} alt="Scan A" style={{ width: '100%', height: 180, objectFit: 'contain', background: '#0B1120', borderRadius: 8 }} />
                     <span>{scanA.modality}</span>
                   </div>
 
@@ -639,7 +708,7 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
                   <p className="doc">{scanB.doctor}</p>
 
                   <div className="compare-img-box">
-                    <img src={scanB.thumbnail || '/ct_scans/james_morrison_ct.jpg'} alt="Scan B" />
+                    <img src={formatBase64Png(scanB.ct_preview_png || scanB.thumbnail)} alt="Scan B" style={{ width: '100%', height: 180, objectFit: 'contain', background: '#0B1120', borderRadius: 8 }} />
                     <span>{scanB.modality}</span>
                   </div>
 
@@ -738,7 +807,7 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
 
             <div className="before-after-grid">
               <div className="ba-col before">
-                <h3>Pre-Intervention Baseline (2025-11-20)</h3>
+                <h3>Earliest Recorded Scan (Baseline)</h3>
                 <ul>
                   <li><strong>Serum AFP:</strong> 45.0 ng/mL</li>
                   <li><strong>Lesion Max Diameter:</strong> 21.0 mm</li>
@@ -757,7 +826,7 @@ export default function LongitudinalTimeline({ patientId = 'PT-10482', onNotice 
               </div>
 
               <div className="ba-col after">
-                <h3>Post-Intervention Outcome (2026-09-10)</h3>
+                <h3>Latest Recorded Scan (Follow-Up)</h3>
                 <ul>
                   <li><strong>Tumor Necrosis Rate:</strong> 75% Non-viable tissue</li>
                   <li><strong>Serum AFP:</strong> 940.0 ng/mL (Stabilized)</li>

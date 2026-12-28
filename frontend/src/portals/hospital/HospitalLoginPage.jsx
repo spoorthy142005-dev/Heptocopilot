@@ -47,7 +47,7 @@ export default function HospitalLoginPage({ onLoginSuccess, onBackToLanding }) {
 
         <form onSubmit={submit} className="portal-login-form">
           <div className="input-field">
-            <label>Hospital Admin Email</label>
+            <label>Hospital Administration Email</label>
             <div className="input-wrap">
               <Mail size={18} className="input-icon" />
               <input

@@ -1,7 +1,7 @@
 /**
  * Shared API & Auth client for HepatoCopilot React frontend.
  *
- * - Reads `VITE_API_BASE` (default: `http://127.0.0.1:8000`).
+ * - Reads `VITE_API_BASE` or `VITE_API_BASE_URL` (default: `http://127.0.0.1:8000`).
  * - Attaches `Authorization: Bearer <token>` automatically when present from login.
  * - Parses HTTP 400 / 401 errors into readable, non-crashing UI messages.
  * - Handles `application/pdf` blob downloads with Content-Disposition filename extraction.
@@ -9,7 +9,11 @@
 
 const TOKEN_STORAGE_KEY = 'heptocopilot_access_token'
 
-export const API_BASE = (import.meta.env?.VITE_API_BASE || 'http://127.0.0.1:8000').replace(/\/+$/, '')
+export const API_BASE = (
+  import.meta.env?.VITE_API_BASE ||
+  import.meta.env?.VITE_API_BASE_URL ||
+  'http://127.0.0.1:8000'
+).replace(/\/+$/, '')
 
 export function apiUrl(path) {
   if (/^https?:\/\//i.test(path)) return path

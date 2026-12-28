@@ -1,570 +1,480 @@
-import React, { useState } from 'react'
-import { API_BASE } from '../../apiClient'
+import React, { useEffect, useState } from 'react'
+import { API_BASE, apiFetch, downloadPdfReport, parseApiError } from '../../apiClient'
 import {
-  FlaskConical, ClipboardList, CheckCircle2, Clock, AlertTriangle, FileText,
-  Upload, Sparkles, ShieldCheck, Settings, Bell, Menu, User, LogOut, Search, RefreshCw,
-  Plus, Edit, Eye, Filter, Check, X, ArrowRight
+  FlaskConical, LogOut, RefreshCw, Upload, Send, CheckCircle2,
+  AlertTriangle, FileText, Download
 } from 'lucide-react'
 
-const LAB_NAV = [
-  ['Dashboard',          FlaskConical],
-  ['Patient Requests',    ClipboardList],
-  ['Test Orders',         ClipboardList],
-  ['Sample Management',   Clock],
-  ['Lab Results',         FileText],
-  ['Report Upload',       Upload],
-  ['OCR Processing',      Sparkles],
-  ['Verification',        ShieldCheck],
-  ['History',             Clock],
-  ['Notifications',       Bell],
-  ['Profile',             User],
-  ['Settings',            Settings]
-]
-
-export default function LabPortalLayout({ user, onLogout }) {
-  const [activeNav, setActiveNav] = useState('Dashboard')
+export default function LabPortalLayout({ user, onLogout, onSwitchPortal }) {
+  const [orders, setOrders] = useState([])
+  const [dispatchedPatients, setDispatchedPatients] = useState([])
+  const [autoFillBadge, setAutoFillBadge] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [editingResult, setEditingResult] = useState(null)
-  const [ocrVerified, setOcrVerified] = useState(false)
 
-  const showNotice = (msg) => {
-    setNotice(msg)
-    setTimeout(() => setNotice(''), 3000)
+  const [patientId, setPatientId] = useState(`PT-${Math.floor(10500 + Math.random() * 89000)}`)
+  const [patientName, setPatientName] = useState('')
+  const [mrn, setMrn] = useState(`MRN-${Math.floor(10000 + Math.random() * 89999)}`)
+  const [age, setAge] = useState('58')
+  const [gender, setGender] = useState('Male')
+  const [phone, setPhone] = useState('')
+  const [email, setEmail] = useState('')
+  const [etiology, setEtiology] = useState('Chronic Hepatitis B')
+  const [cirrhosis, setCirrhosis] = useState(false)
+  const [ecogStatus, setEcogStatus] = useState('0')
+  const [afp, setAfp] = useState('')
+  const [albumin, setAlbumin] = useState('')
+  const [bilirubin, setBilirubin] = useState('')
+  const [platelets, setPlatelets] = useState('')
+  const [alt, setAlt] = useState('')
+  const [ast, setAst] = useState('')
+  const [inr, setInr] = useState('1.1')
+  const [creatinine, setCreatinine] = useState('0.9')
+  const [lesionDiameter, setLesionDiameter] = useState('24')
+  const [mki67, setMki67] = useState('')
+  const [ctFile, setCtFile] = useState(null)
+  const [reportFile, setReportFile] = useState(null)
+  const [activeOrderId, setActiveOrderId] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [lastResult, setLastResult] = useState(null)
+
+  const loadData = async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const [oRes, pRes] = await Promise.all([
+        apiFetch('/api/lab/orders'),
+        apiFetch('/api/patients'),
+      ])
+      if (oRes.ok) setOrders(await oRes.json())
+      if (pRes.ok) {
+        const pts = await pRes.json()
+        setDispatchedPatients(Array.isArray(pts) ? pts : [])
+      }
+    } catch (err) {
+      setError(err?.message || 'Unable to fetch lab orders.')
+    } finally {
+      setLoading(false)
+    }
   }
 
+  useEffect(() => { loadData() }, [])
+
+  const handleReportUpload = async (e) => {
+    const file = e.target.files?.[0] || null
+    setReportFile(file)
+    setAutoFillBadge('')
+    if (!file) return
+    const lower = file.name.toLowerCase()
+    if (!lower.endsWith('.json') && !lower.endsWith('.csv')) return
+    try {
+      const raw = await file.text()
+      let parsed = {}
+      if (lower.endsWith('.json')) {
+        const json = JSON.parse(raw)
+        parsed = Array.isArray(json) ? (json[0] || {}) : (json || {})
+      } else {
+        const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+        if (lines.length >= 2) {
+          const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, '').toLowerCase())
+          const values = lines[1].split(',').map((v) => v.trim().replace(/^"|"$/g, ''))
+          headers.forEach((h, i) => {
+            if (values[i] !== undefined && values[i] !== '') parsed[h] = values[i]
+          })
+        }
+      }
+      const norm = {}
+      Object.entries(parsed).forEach(([k, v]) => {
+        norm[String(k).trim().toLowerCase()] = v
+      })
+      let count = 0
+      const apply = (keys, setter) => {
+        for (const k of keys) {
+          if (norm[k] !== undefined && norm[k] !== null && String(norm[k]).trim() !== '') {
+            setter(String(norm[k]).trim())
+            count++
+            return
+          }
+        }
+      }
+      apply(['patient_name', 'name'], setPatientName)
+      apply(['mrn', 'hospital_mrn'], setMrn)
+      apply(['age'], setAge)
+      apply(['sex', 'gender'], (val) => {
+        const s = String(val).toLowerCase()
+        setGender(s.startsWith('f') ? 'Female' : 'Male')
+      })
+      apply(['phone', 'mobile'], setPhone)
+      apply(['email'], setEmail)
+      apply(['etiology'], setEtiology)
+      apply(['cirrhosis'], (val) => {
+        const s = String(val).toLowerCase()
+        setCirrhosis(s === 'true' || s === 'yes' || s === '1' || s === 'present')
+      })
+      apply(['afp', 'serum_afp'], setAfp)
+      apply(['albumin'], setAlbumin)
+      apply(['bilirubin', 'total_bilirubin'], setBilirubin)
+      apply(['platelets', 'platelet_count'], setPlatelets)
+      apply(['alt'], setAlt)
+      apply(['ast'], setAst)
+      apply(['inr'], setInr)
+      apply(['creatinine'], setCreatinine)
+      apply(['mki67'], setMki67)
+      apply(['lesion_diameter_mm', 'tumor_size_mm', 'diameter_mm'], setLesionDiameter)
+      if (count > 0) {
+        setAutoFillBadge(`Auto-populated ${count} lab fields from ${file.name}`)
+      }
+    } catch {
+      setError(`Could not parse ${file.name}. Verify valid CSV/JSON format.`)
+    }
+  }
+
+  const handleLoadOrder = (ord) => {
+    setActiveOrderId(ord.id)
+    setPatientId(ord.patient_id)
+    setPatientName(ord.patient_name)
+    if (ord.mrn) setMrn(ord.mrn)
+    if (ord.age !== undefined && ord.age !== null) setAge(String(ord.age))
+    if (ord.sex) setGender(ord.sex)
+    if (ord.phone) setPhone(ord.phone)
+    if (ord.email) setEmail(ord.email)
+    setNotice(`Loaded order ${ord.id} for ${ord.patient_name}`)
+    setTimeout(() => setNotice(''), 2500)
+  }
+
+  const handleIngestAndSubmit = async (e) => {
+    e.preventDefault()
+    setSubmitting(true)
+    setError('')
+    try {
+      if (!patientName.trim()) {
+        setError('Please enter the patient full name before submitting.')
+        setSubmitting(false)
+        return
+      }
+      // First register/update full demographics & clinical history in SQLite
+      await apiFetch('/api/patients', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patient_id: patientId.trim(),
+          name: patientName.trim(),
+          age: Number(age) || 58,
+          gender,
+          mrn: mrn.trim() || undefined,
+          phone: phone.trim() || undefined,
+          email: email.trim() || undefined,
+          etiology,
+          cirrhosis: Boolean(cirrhosis),
+          ecog_status: Number(ecogStatus) || 0,
+          afp: Number(afp) || 0,
+          albumin: Number(albumin) || 3.6,
+          bilirubin: Number(bilirubin) || 1.2,
+          platelets: Number(platelets) || 160,
+          alt: Number(alt) || 45,
+          ast: Number(ast) || 50,
+          inr: Number(inr) || 1.1,
+          creatinine: Number(creatinine) || 0.9,
+          lesion_diameter_mm: Number(lesionDiameter) || 24,
+          mki67: mki67 !== '' ? Number(mki67) : undefined,
+          clinical_notes: `Submitted by Diagnostic Radiology & Clinical Pathology Lab (${etiology}).`,
+        }),
+      }).catch(() => {})
+
+      let res
+      if (ctFile) {
+        const form = new FormData()
+        form.append('ct_scan', ctFile)
+        const qs = new URLSearchParams({
+          patient_id: patientId,
+          name: patientName.trim(),
+          age: String(Number(age) || 58),
+          gender,
+          mrn: mrn.trim() || `MRN-${patientId}`,
+          afp: String(Number(afp) || 0),
+          albumin: String(Number(albumin) || 3.6),
+          bilirubin: String(Number(bilirubin) || 1.2),
+          platelets: String(Number(platelets) || 160),
+          alt: String(Number(alt) || 45),
+          ast: String(Number(ast) || 50),
+          inr: String(Number(inr) || 1.1),
+          creatinine: String(Number(creatinine) || 0.9),
+          cirrhosis: String(Boolean(cirrhosis)),
+          lesion_diameter_mm: String(Number(lesionDiameter) || 24),
+          fast_mode: 'false',
+        })
+        res = await apiFetch(`/api/v1/analyze/upload?${qs.toString()}`, { method: 'POST', body: form })
+      } else {
+        res = await apiFetch('/api/v1/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            patient_id: patientId,
+            name: patientName.trim(),
+            age: Number(age) || 58,
+            gender,
+            mrn: mrn.trim() || `MRN-${patientId}`,
+            afp: Number(afp) || 0,
+            albumin: Number(albumin) || 3.6,
+            bilirubin: Number(bilirubin) || 1.2,
+            platelets: Number(platelets) || 160,
+            alt: Number(alt) || 45,
+            ast: Number(ast) || 50,
+            inr: Number(inr) || 1.1,
+            creatinine: Number(creatinine) || 0.9,
+            cirrhosis: Boolean(cirrhosis),
+            lesion_diameter_mm: Number(lesionDiameter) || 24,
+            genomic_features: mki67 !== '' ? { MKI67: Number(mki67) } : undefined,
+            fast_mode: false,
+          }),
+        })
+      }
+      if (!res.ok) throw new Error(await parseApiError(res))
+      const data = await res.json()
+      setLastResult(data)
+
+      if (activeOrderId) {
+        await apiFetch(`/api/lab/orders/${activeOrderId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: 'submitted_to_doctor', notes: `Ingested (${ctFile ? ctFile.name : 'biomarkers only'}${reportFile ? ` + ${reportFile.name}` : ''}).` }),
+        })
+      } else {
+        await apiFetch(`/api/patients/${encodeURIComponent(patientId)}/review`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ review_status: 'unreviewed', treatment_status: 'pending_review', doctor_notes: `Submitted by ${user?.name || 'Radiology & Pathology Lab'} (${user?.license_id || 'NABL'}).` }),
+        })
+      }
+      await loadData()
+      setNotice(`Case ${patientId} normalized and sent to Hepatologist Unreviewed Queue.`)
+    } catch (err) {
+      setError(err?.message || 'Submission failed.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const handleDownloadPdf = async () => {
+    if (!lastResult) return
+    try {
+      await downloadPdfReport(
+        '/api/v1/report/pdf',
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lastResult) },
+        `HepatoCopilot_Lab_${lastResult.patient_id}.pdf`
+      )
+    } catch (err) {
+      setError(err?.message || 'PDF download failed.')
+    }
+  }
+
+  const pendingOrders = orders.filter(
+    (o) => o.status !== 'submitted_to_doctor' && o.status !== 'completed'
+  )
+
   return (
-    <div className="app-shell lab-theme-shell">
-      {/* Sidebar Navigation */}
-      <aside className="sidebar lab-sidebar">
-        <div className="brand lab-brand">
-          <div className="brand-mark lab-mark"><FlaskConical size={20} /></div>
-          <span>Pathology <span>Lab Portal</span></span>
-        </div>
-        <div className="workspace-label">LABORATORY WORKFLOW SYSTEM</div>
-        <nav>
-          {LAB_NAV.map(([label, Icon]) => (
-            <button
-              key={label}
-              className={activeNav === label ? 'nav-item active lab-active' : 'nav-item'}
-              onClick={() => setActiveNav(label)}
-            >
-              <Icon size={18} /><span>{label}</span>
-              {label === 'OCR Processing' && <b style={{ background: '#06b6d4' }}>AI</b>}
-              {label === 'Verification' && <b style={{ background: '#f59e0b' }}>3 Pending</b>}
-            </button>
-          ))}
-        </nav>
-
-        <div className="sidebar-bottom">
-          <div className="user-card">
-            <div className="avatar lab-avatar">LT</div>
-            <div>
-              <strong>{user?.name || 'Tech Alex Mercer'}</strong>
-              <small>Senior Pathologist</small>
-            </div>
-            <button className="logout-mini-btn" title="Sign Out" onClick={onLogout}>
-              <LogOut size={16} />
-            </button>
+    <div style={{ height: '100vh', overflow: 'hidden', display: 'flex', flexDirection: 'column', background: 'linear-gradient(135deg, #F8FAFC 0%, rgba(239, 246, 255, 0.55) 50%, #F1F5F9 100%)', color: '#0F172A', fontFamily: 'Inter, system-ui, sans-serif' }}>
+      {/* Fixed Top Header */}
+      <header style={{ flexShrink: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 24px', background: '#0F172A', color: '#FFFFFF', borderBottom: '1px solid #1E293B', flexWrap: 'wrap', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ width: 34, height: 34, borderRadius: 10, background: '#1D4ED8', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <FlaskConical size={18} />
+          </div>
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 800 }}>HepatoCopilot <span style={{ color: '#34D399' }}>Radiology &amp; Pathology Lab</span></div>
+            <div style={{ fontSize: 11, color: '#CBD5E1' }}>{user?.name || 'Radiology & Pathology Lab'}{user?.license_id ? ` · ${user.license_id}` : ''}{user?.email ? ` · ${user.email}` : ''}</div>
           </div>
         </div>
-      </aside>
-
-      {/* Main Content Area */}
-      <main className="main-content">
-        <header className="topbar lab-topbar">
-          <button className="mobile-menu"><Menu size={20} /></button>
-          <div className="breadcrumb">
-            Lab Portal <span>/</span> {activeNav}
-          </div>
-          <div className="header-actions">
-            <span className="scan-status" style={{ background: 'rgba(6, 182, 212, 0.15)', color: '#06b6d4', borderColor: 'rgba(6, 182, 212, 0.4)' }}>
-              <span className="live-dot" style={{ background: '#06b6d4' }} /> LIMS Network Connected
-            </span>
-            <button className="icon-button" onClick={() => showNotice('LIMS Status: 28 samples processing in auto-analyzer')}><Bell size={18} /></button>
-          </div>
-        </header>
-
-        <div className="content-wrap">
-          {notice && (
-            <div className="toast" style={{ borderColor: '#06b6d4' }}>
-              <ShieldCheck size={18} style={{ color: '#06b6d4' }} /> {notice}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {onSwitchPortal && (
+            <div style={{ display: 'inline-flex', background: '#1E293B', padding: 3, borderRadius: 10 }}>
+              {[['hospital', 'Admin'], ['doctor', 'Hepatologist'], ['lab', 'Lab']].map(([key, label]) => (
+                <button key={key} type="button" onClick={() => onSwitchPortal(key)} style={{ padding: '5px 12px', borderRadius: 8, border: 'none', fontSize: 12, fontWeight: 700, cursor: 'pointer', background: key === 'lab' ? '#1D4ED8' : 'transparent', color: '#FFFFFF' }}>
+                  {label}
+                </button>
+              ))}
             </div>
           )}
+          <button type="button" onClick={loadData} style={{ padding: '7px 12px', borderRadius: 10, border: '1px solid #334155', background: '#1E293B', color: '#FFFFFF', fontSize: 12, fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <RefreshCw size={14} /> Refresh
+          </button>
+          <button type="button" onClick={onLogout} style={{ padding: '7px 12px', borderRadius: 10, border: '1px solid #334155', background: 'transparent', color: '#E2E8F0', fontSize: 12, fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <LogOut size={14} /> Sign Out
+          </button>
+        </div>
+      </header>
 
-          {/* ── 1. DASHBOARD ──────────────────────────────────────────────── */}
-          {activeNav === 'Dashboard' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}>
-                    <FlaskConical size={14} /> CLINICAL PATHOLOGY & DIAGNOSTIC WORKFLOW
+      {/* Independent 2-Pane Split Layout */}
+      <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', display: 'grid', gridTemplateColumns: 'minmax(320px, 390px) minmax(0, 1fr)', gap: 18, padding: 18 }}>
+        {/* LEFT PANE: Incoming Orders Queue (pinned independently) */}
+        <aside style={{ height: '100%', overflowY: 'auto', paddingRight: 4, display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <section style={{ background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 16, padding: 18 }}>
+            <h2 style={{ margin: '0 0 4px', fontSize: 15.5, fontWeight: 700 }}>Incoming Hepatologist Orders ({pendingOrders.length})</h2>
+            <p style={{ margin: '0 0 12px', fontSize: 12, color: '#475569' }}>Select any open order to auto-fill patient details.</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {loading ? (
+                <p style={{ fontSize: 12.5, color: '#475569' }}>Loading orders…</p>
+              ) : pendingOrders.length === 0 ? (
+                <div style={{ padding: 14, borderRadius: 12, background: '#F1F5F9', border: '1px dashed #CBD5E1', fontSize: 12, color: '#475569' }}>
+                  No pending lab orders yet. Upload any patient scan on the right to submit directly to the Hepatologist queue.
+                </div>
+              ) : pendingOrders.map(ord => (
+                <div key={ord.id} style={{ padding: 12, borderRadius: 12, background: activeOrderId === ord.id ? '#ECFDF5' : '#F8FAFC', border: `1px solid ${activeOrderId === ord.id ? '#059669' : '#CBD5E1'}` }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                    <strong style={{ fontSize: 13 }}>{ord.patient_name} ({ord.patient_id})</strong>
+                    <span style={{ padding: '2px 8px', borderRadius: 999, fontSize: 10, fontWeight: 700, background: ord.status === 'submitted_to_doctor' ? '#ECFDF5' : '#FEF3C7', color: ord.status === 'submitted_to_doctor' ? '#047857' : '#B45309' }}>
+                      {ord.status === 'submitted_to_doctor' ? 'Sent to Doctor' : 'Pending Lab'}
+                    </span>
                   </div>
-                  <h1>Laboratory Sample & Verification Queue</h1>
-                  <p>Process test requisitions, sample registration, automated OCR extraction, and technician sign-off.</p>
-                </div>
-                <button className="primary-button lab-primary-btn" onClick={() => showNotice('Synchronizing LIMS auto-analyzer test feed…')}>
-                  <RefreshCw size={16} /> Sync LIMS Queue
-                </button>
-              </section>
-
-              <section className="metric-grid">
-                <div className="metric-card">
-                  <div className="metric-top"><span>Pending Test Requests</span><div className="metric-icon blue"><Clock size={18} /></div></div>
-                  <strong>12 Orders</strong>
-                  <div className="metric-foot neutral">Awaiting Sample Collection</div>
-                </div>
-
-                <div className="metric-card">
-                  <div className="metric-top"><span>Samples Registered</span><div className="metric-icon cyan"><FlaskConical size={18} /></div></div>
-                  <strong>28 In Pipeline</strong>
-                  <div className="metric-foot positive">Serum AFP & Liver Panels</div>
-                </div>
-
-                <div className="metric-card">
-                  <div className="metric-top"><span>AI OCR Extractions</span><div className="metric-icon gold"><Sparkles size={18} /></div></div>
-                  <strong>6 Extracted</strong>
-                  <div className="metric-foot neutral">Requires Verification</div>
-                </div>
-
-                <div className="metric-card">
-                  <div className="metric-top"><span>Verified & Finalized</span><div className="metric-icon green"><CheckCircle2 size={18} /></div></div>
-                  <strong>142 Reports</strong>
-                  <div className="metric-foot positive">Synchronized to Doctor Portal</div>
-                </div>
-              </section>
-
-              <section className="panel" style={{ marginTop: '20px' }}>
-                <div className="panel-heading">
-                  <div>
-                    <h2>Laboratory Test Orders & Verification Queue</h2>
-                    <p>Track order progression from request to verified doctor distribution</p>
-                  </div>
-                </div>
-
-                <table className="patient-table">
-                  <thead>
-                    <tr>
-                      <th>Order ID</th>
-                      <th>Patient Name & ID</th>
-                      <th>Ordering Clinician</th>
-                      <th>Test Requested</th>
-                      <th>Sample Status</th>
-                      <th>OCR Confidence</th>
-                      <th>Verification Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td><strong>ORD-99482</strong></td>
-                      <td>James Morrison (PT-10482)</td>
-                      <td>Dr. Riley Chen</td>
-                      <td>Serum AFP + LFT Panel</td>
-                      <td><span className="badge-tag cyan">Testing Complete</span></td>
-                      <td><strong style={{ color: '#10b981' }}>98.2%</strong></td>
-                      <td><button className="outline-button" style={{ padding: '4px 10px', fontSize: '11px' }} onClick={() => setActiveNav('Verification')}><ShieldCheck size={14} /> Verify & Sign</button></td>
-                    </tr>
-                    <tr>
-                      <td><strong>ORD-99479</strong></td>
-                      <td>Eleanor Vance (PT-10476)</td>
-                      <td>Dr. Riley Chen</td>
-                      <td>Liver Function & Albumin</td>
-                      <td><span className="badge-tag gold">OCR Extracted</span></td>
-                      <td><strong style={{ color: '#f59e0b' }}>94.6%</strong></td>
-                      <td><button className="primary-button lab-primary-btn" style={{ padding: '4px 10px', fontSize: '11px' }} onClick={() => setActiveNav('OCR Processing')}><Sparkles size={14} /> Review OCR</button></td>
-                    </tr>
-                    <tr>
-                      <td><strong>ORD-99471</strong></td>
-                      <td>Robert Chen (PT-10471)</td>
-                      <td>Dr. Marcus Vance</td>
-                      <td>Coagulation (INR, PT)</td>
-                      <td><span className="badge-tag blue">Sample Registered</span></td>
-                      <td><span style={{ color: 'var(--text-dim)' }}>Pending</span></td>
-                      <td><span className="badge-tag gray">In Analysis</span></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </section>
-            </>
-          )}
-
-          {/* ── 2. PATIENT REQUESTS ─────────────────────────────────────────── */}
-          {activeNav === 'Patient Requests' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><ClipboardList size={14} /> DOCTOR REQUISITIONS</div>
-                  <h1>Pending Test Requisitions</h1>
-                  <p>Inbound lab test orders requested by attending hospital clinicians.</p>
-                </div>
-              </section>
-
-              <section className="panel">
-                <table className="patient-table">
-                  <thead>
-                    <tr>
-                      <th>Requisition ID</th>
-                      <th>Patient Name</th>
-                      <th>Ordering Doctor</th>
-                      <th>Requested Panels</th>
-                      <th>Priority Level</th>
-                      <th>Intake Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td><strong>REQ-88101</strong></td>
-                      <td>James Morrison (PT-10482)</td>
-                      <td>Dr. Riley Chen</td>
-                      <td>Serum AFP, LFT, Platelets</td>
-                      <td><span className="badge-tag red">STAT Urgent</span></td>
-                      <td><button className="primary-button lab-primary-btn" style={{ padding: '4px 10px', fontSize: '11px' }} onClick={() => showNotice('Requisition REQ-88101 accepted into sample pipeline')}><Check size={14} /> Accept Request</button></td>
-                    </tr>
-                    <tr>
-                      <td><strong>REQ-88094</strong></td>
-                      <td>Eleanor Vance (PT-10479)</td>
-                      <td>Dr. Riley Chen</td>
-                      <td>Albumin, Bilirubin, INR</td>
-                      <td><span className="badge-tag yellow">Routine Surveillance</span></td>
-                      <td><button className="primary-button lab-primary-btn" style={{ padding: '4px 10px', fontSize: '11px' }} onClick={() => showNotice('Requisition REQ-88094 accepted into sample pipeline')}><Check size={14} /> Accept Request</button></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </section>
-            </>
-          )}
-
-          {/* ── 3. TEST ORDERS ─────────────────────────────────────────────── */}
-          {activeNav === 'Test Orders' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><ClipboardList size={14} /> TEST ORDER TRACKING</div>
-                  <h1>Active Test Order Progression</h1>
-                  <p>Track test execution from order placement to final sign-off.</p>
-                </div>
-              </section>
-
-              <section className="metric-grid">
-                <div className="metric-card"><span>Ordered</span><strong>12 Orders</strong><div className="metric-foot neutral">Pending specimen</div></div>
-                <div className="metric-card"><span>Collected</span><strong>8 Specimens</strong><div className="metric-foot positive">In centrifuge</div></div>
-                <div className="metric-card"><span>Processing</span><strong>14 Auto-runs</strong><div className="metric-foot positive">Roche Cobas e411</div></div>
-                <div className="metric-card"><span>Completed</span><strong>142 Orders</strong><div className="metric-foot green">Signed & Synced</div></div>
-              </section>
-            </>
-          )}
-
-          {/* ── 4. SAMPLE MANAGEMENT ────────────────────────────────────────── */}
-          {activeNav === 'Sample Management' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><Clock size={14} /> BARCODE & SAMPLE TRACKING</div>
-                  <h1>Specimen Inventory & Storage Tracking</h1>
-                  <p>Register tube barcodes, specimen types, and freezer bay storage locations.</p>
-                </div>
-                <button className="primary-button lab-primary-btn" onClick={() => showNotice('Sample barcode scanner active')}>
-                  <Plus size={16} /> Register New Specimen
-                </button>
-              </section>
-
-              <section className="panel">
-                <table className="patient-table">
-                  <thead>
-                    <tr>
-                      <th>Specimen Barcode</th>
-                      <th>Patient Name</th>
-                      <th>Tube Type</th>
-                      <th>Collection Time</th>
-                      <th>Storage Location</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td><strong>BC-990482-A</strong></td>
-                      <td>James Morrison</td>
-                      <td>SST Gold (Serum)</td>
-                      <td>Today, 08:30 AM</td>
-                      <td>Freezer Bay 04 · Rack B2</td>
-                      <td><span className="badge-tag green">Analyzed</span></td>
-                    </tr>
-                    <tr>
-                      <td><strong>BC-990479-B</strong></td>
-                      <td>Eleanor Vance</td>
-                      <td>EDTA Purple (Whole Blood)</td>
-                      <td>Today, 09:15 AM</td>
-                      <td>Centrifuge Station 01</td>
-                      <td><span className="badge-tag cyan">Spinning</span></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </section>
-            </>
-          )}
-
-          {/* ── 5. LAB RESULTS ─────────────────────────────────────────────── */}
-          {activeNav === 'Lab Results' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><FileText size={14} /> DIAGNOSTIC VALUES</div>
-                  <h1>Laboratory Test Results Grid</h1>
-                  <p>Detailed view of analyzed serum biomarkers and clinical reference ranges.</p>
-                </div>
-              </section>
-
-              <section className="panel">
-                <div className="panel-heading"><h2>Patient PT-10482 — Serum & LFT Values</h2></div>
-                <table className="patient-table">
-                  <thead>
-                    <tr>
-                      <th>Test Parameter</th>
-                      <th>Measured Value</th>
-                      <th>Unit</th>
-                      <th>Reference Range</th>
-                      <th>Flag Status</th>
-                      <th>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td><strong>Alpha-Fetoprotein (AFP)</strong></td>
-                      <td><strong style={{ color: '#ef4444' }}>940.0</strong></td>
-                      <td>ng/mL</td>
-                      <td>&lt; 20.0 ng/mL</td>
-                      <td><span className="badge-tag red">CRITICAL HIGH</span></td>
-                      <td><button className="outline-button" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={() => showNotice('Biomarker value flag noted')}><Edit size={12} /> Edit</button></td>
-                    </tr>
-                    <tr>
-                      <td><strong>Alanine Aminotransferase (ALT)</strong></td>
-                      <td><strong style={{ color: '#f59e0b' }}>72.0</strong></td>
-                      <td>U/L</td>
-                      <td>7 - 56 U/L</td>
-                      <td><span className="badge-tag yellow">HIGH</span></td>
-                      <td><button className="outline-button" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={() => showNotice('Biomarker value flag noted')}><Edit size={12} /> Edit</button></td>
-                    </tr>
-                    <tr>
-                      <td><strong>Serum Albumin</strong></td>
-                      <td><strong style={{ color: '#10b981' }}>3.2</strong></td>
-                      <td>g/dL</td>
-                      <td>3.5 - 5.0 g/dL</td>
-                      <td><span className="badge-tag yellow">LOW</span></td>
-                      <td><button className="outline-button" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={() => showNotice('Biomarker value flag noted')}><Edit size={12} /> Edit</button></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </section>
-            </>
-          )}
-
-          {/* ── 6. REPORT UPLOAD ───────────────────────────────────────────── */}
-          {activeNav === 'Report Upload' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><Upload size={14} /> DOCUMENT INTAKE</div>
-                  <h1>Laboratory Report Upload & AI OCR Trigger</h1>
-                  <p>Upload scanned paper reports or PDFs for automated structured data extraction.</p>
-                </div>
-              </section>
-
-              <div className="panel report-card" style={{ textAlignment: 'center', padding: '40px', cursor: 'pointer' }} onClick={() => { showNotice('Report uploaded! OCR processing triggered…'); setActiveNav('OCR Processing'); }}>
-                <div className="report-icon" style={{ margin: '0 auto 16px', width: '56px', height: '56px' }}><Upload size={28} /></div>
-                <h2>Drag & Drop Scanned Lab PDF / Image</h2>
-                <p>Supports PDF, PNG, JPG scanned pathology reports up to 25MB.</p>
-                <button className="primary-button lab-primary-btn" style={{ margin: '0 auto' }}>
-                  <Sparkles size={16} /> Upload & Run AI OCR Extraction
-                </button>
-              </div>
-            </>
-          )}
-
-          {/* ── 7. OCR PROCESSING ──────────────────────────────────────────── */}
-          {activeNav === 'OCR Processing' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><Sparkles size={14} /> AI REPORT EXTRACTION</div>
-                  <h1>AI OCR Extraction & Data Verification</h1>
-                  <p>Compare original scanned document against AI-extracted structured laboratory fields.</p>
-                </div>
-              </section>
-
-              <div className="report-grid">
-                {/* Left Scanned PDF Document Mock */}
-                <div className="panel" style={{ padding: '20px' }}>
-                  <h3 style={{ fontSize: '14px', color: '#1e1b4b', marginBottom: '12px' }}>Original Scanned Lab Document</h3>
-                  <div style={{ background: '#f8fafc', border: '1px solid rgba(186, 230, 253, 0.8)', height: '280px', borderRadius: '8px', padding: '16px', fontSize: '12px', color: '#475569' }}>
-                    <p style={{ fontWeight: 'bold', color: '#1e1b4b' }}>NORTHSTAR PATHOLOGY CLINICAL REPORT</p>
-                    <p>Patient: James Morrison (MRN-88401)</p>
-                    <p>Test: Serum Alpha-Fetoprotein (AFP)</p>
-                    <p>Result: 940 ng/mL [REF: &lt; 20 ng/mL]</p>
-                    <p>ALT: 72 U/L | AST: 84 U/L</p>
-                    <p>Albumin: 3.2 g/dL | Bilirubin: 1.8 mg/dL</p>
-                  </div>
-                </div>
-
-                {/* Right Extracted Fields */}
-                <div className="panel" style={{ padding: '20px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                    <h3 style={{ fontSize: '14px', color: '#1e1b4b' }}>AI Extracted Structured Fields</h3>
-                    <span className="badge-tag yellow"><AlertTriangle size={12} /> Requires Verification</span>
-                  </div>
-
-                  <div className="setting-row"><span>Serum AFP</span><strong>940.0 ng/mL (98.2% conf)</strong></div>
-                  <div className="setting-row"><span>ALT</span><strong>72 U/L (96.4% conf)</strong></div>
-                  <div className="setting-row"><span>AST</span><strong>84 U/L (95.1% conf)</strong></div>
-                  <div className="setting-row"><span>Albumin</span><strong>3.2 g/dL (97.8% conf)</strong></div>
-
-                  <button className="primary-button lab-primary-btn" style={{ width: '100%', marginTop: '16px' }} onClick={() => { setOcrVerified(true); showNotice('OCR fields verified & sent to final sign-off queue!'); setActiveNav('Verification'); }}>
-                    <ShieldCheck size={16} /> Confirm & Send to Verification
+                  <div style={{ fontSize: 11, color: '#475569', marginBottom: 6 }}>Ordered by {ord.requested_by} · {ord.tests?.join(', ')}</div>
+                  <button type="button" onClick={() => handleLoadOrder(ord)} style={{ padding: '4px 10px', borderRadius: 8, border: '1px solid #CBD5E1', background: '#FFFFFF', fontSize: 11.5, fontWeight: 600, cursor: 'pointer' }}>
+                    Load into Form
                   </button>
                 </div>
-              </div>
-            </>
-          )}
+              ))}
+            </div>
+          </section>
 
-          {/* ── 8. VERIFICATION ────────────────────────────────────────────── */}
-          {activeNav === 'Verification' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><ShieldCheck size={14} /> PATHOLOGIST SIGN-OFF</div>
-                  <h1>Final Technician Sign-off Queue</h1>
-                  <p>Formally verify and digitally sign off on laboratory results before publication to Doctor Portal.</p>
+          {/* Recently Dispatched Audit Log */}
+          <section style={{ background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 16, padding: 18 }}>
+            <h2 style={{ margin: '0 0 4px', fontSize: 15, fontWeight: 700 }}>Recently Dispatched to Hepatologist ({dispatchedPatients.length})</h2>
+            <p style={{ margin: '0 0 12px', fontSize: 11.5, color: '#475569' }}>NABL audit log of persisted 3D CT volumes &amp; lab panels.</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {dispatchedPatients.length === 0 ? (
+                <div style={{ padding: 12, borderRadius: 10, background: '#F8FAFC', border: '1px dashed #CBD5E1', fontSize: 11.5, color: '#64748B' }}>
+                  No patient cases dispatched yet.
                 </div>
-              </section>
-
-              <section className="panel">
-                <div className="panel-heading"><h2>Pending Sign-off Requisition ORD-99482</h2></div>
-                <div style={{ padding: '16px' }}>
-                  <p style={{ fontSize: '13px', color: '#1e1b4b', marginBottom: '8px' }}>Patient: <strong>James Morrison (PT-10482)</strong> · Ordering Doctor: <strong>Dr. Riley Chen</strong></p>
-                  <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '16px' }}>Verified Values: Serum AFP 940 ng/mL, ALT 72 U/L, Albumin 3.2 g/dL, INR 1.3</p>
-
-                  <div style={{ display: 'flex', gap: '12px' }}>
-                    <button className="primary-button lab-primary-btn" onClick={() => showNotice('Report ORD-99482 digitally signed & published to Doctor Portal!')}>
-                      <ShieldCheck size={16} /> Digitally Sign & Finalize Report
-                    </button>
-                    <button className="outline-button" onClick={() => showNotice('Order returned to analyzer stage for re-testing')}>
-                      Re-test Specimen
-                    </button>
+              ) : dispatchedPatients.map((pt) => (
+                <div key={pt.id} style={{ padding: 10, borderRadius: 10, background: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3, gap: 6 }}>
+                    <strong style={{ color: '#0F172A' }}>{pt.name} ({pt.mrn || pt.id})</strong>
+                    <span style={{ padding: '2px 7px', borderRadius: 999, fontSize: 10, fontWeight: 700, background: pt.review_status === 'reviewed' ? '#ECFDF5' : '#FEF3C7', color: pt.review_status === 'reviewed' ? '#047857' : '#B45309', whiteSpace: 'nowrap' }}>
+                      {pt.review_status === 'reviewed' ? 'Reviewed' : 'Awaiting Hepatologist'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11, color: '#475569' }}>
+                    <span style={{ padding: '1px 6px', borderRadius: 6, fontWeight: 600, marginRight: 6, background: pt.ct_scan_attached ? '#ECFDF5' : '#F1F5F9', color: pt.ct_scan_attached ? '#047857' : '#64748B', border: `1px solid ${pt.ct_scan_attached ? '#A7F3D0' : '#CBD5E1'}` }}>
+                      {pt.ct_scan_attached ? pt.ct_scan_filename : 'Labs Only'}
+                    </span>
+                    AFP: {pt.afp ?? '—'} ng/mL
                   </div>
                 </div>
-              </section>
-            </>
-          )}
+              ))}
+            </div>
+          </section>
+        </aside>
 
-          {/* ── 9. HISTORY ─────────────────────────────────────────────────── */}
-          {activeNav === 'History' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><Clock size={14} /> ARCHIVED PATHOLOGY REPORTS</div>
-                  <h1>Completed Report History</h1>
-                  <p>Search and inspect verified historical lab reports.</p>
+        {/* RIGHT PANE: Ingestion Form + Instant Output & PDF */}
+        <main style={{ height: '100%', overflowY: 'auto', paddingRight: 6, paddingBottom: 72, display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {error && <div style={{ padding: '10px 14px', borderRadius: 12, background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}><AlertTriangle size={16} /> {error}</div>}
+          {notice && <div style={{ padding: '10px 14px', borderRadius: 12, background: '#ECFDF5', border: '1px solid #6EE7B7', color: '#047857', fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}><CheckCircle2 size={16} /> {notice}</div>}
+
+          <form onSubmit={handleIngestAndSubmit} style={{ background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 16, padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 7 }}><Upload size={17} style={{ color: '#1D4ED8' }} /> Structured 3D CT &amp; Biomarker Ingestion</h2>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+              {[
+                ['Patient ID', patientId, setPatientId, 'text'],
+                ['Hospital MRN', mrn, setMrn, 'text'],
+                ['Patient Full Name', patientName, setPatientName, 'text'],
+                ['Age (years)', age, setAge, 'number'],
+                ['Registered Phone (SMS/WhatsApp)', phone, setPhone, 'tel'],
+                ['Registered Email', email, setEmail, 'email'],
+                ['Serum AFP (ng/mL)', afp, setAfp, 'number'],
+                ['Albumin (g/dL)', albumin, setAlbumin, 'number'],
+                ['Total Bilirubin (mg/dL)', bilirubin, setBilirubin, 'number'],
+                ['Platelets (10³/µL)', platelets, setPlatelets, 'number'],
+                ['ALT (U/L)', alt, setAlt, 'number'],
+                ['AST (U/L)', ast, setAst, 'number'],
+                ['INR', inr, setInr, 'number'],
+                ['Creatinine (mg/dL)', creatinine, setCreatinine, 'number'],
+                ['Max Lesion Diameter (mm)', lesionDiameter, setLesionDiameter, 'number'],
+                ['MKI67 Expression (Optional)', mki67, setMki67, 'number'],
+              ].map(([label, val, setter, type]) => (
+                <label key={label} style={{ fontSize: 11.5, fontWeight: 600, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {label}
+                  <input type={type} step="any" value={val} onChange={e => setter(e.target.value)} style={{ padding: '8px 10px', borderRadius: 9, border: '1px solid #CBD5E1', fontSize: 13 }} />
+                </label>
+              ))}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+              <label style={{ fontSize: 11.5, fontWeight: 600, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                Biological Sex
+                <select value={gender} onChange={e => setGender(e.target.value)} style={{ padding: '8px 10px', borderRadius: 9, border: '1px solid #CBD5E1', fontSize: 13 }}>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                </select>
+              </label>
+              <label style={{ fontSize: 11.5, fontWeight: 600, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                Underlying Liver Disease / Etiology
+                <select value={etiology} onChange={e => setEtiology(e.target.value)} style={{ padding: '8px 10px', borderRadius: 9, border: '1px solid #CBD5E1', fontSize: 13 }}>
+                  <option value="Chronic Hepatitis B">Chronic Hepatitis B</option>
+                  <option value="Chronic Hepatitis C">Chronic Hepatitis C</option>
+                  <option value="MASLD / NASH">MASLD / NASH</option>
+                  <option value="Alcohol-Associated Cirrhosis">Alcohol-Associated Cirrhosis</option>
+                  <option value="Cryptogenic">Cryptogenic</option>
+                </select>
+              </label>
+              <label style={{ fontSize: 11.5, fontWeight: 600, color: '#334155', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                ECOG Performance Status
+                <select value={ecogStatus} onChange={e => setEcogStatus(e.target.value)} style={{ padding: '8px 10px', borderRadius: 9, border: '1px solid #CBD5E1', fontSize: 13 }}>
+                  <option value="0">0 — Fully Active</option>
+                  <option value="1">1 — Restricted Strenuous Activity</option>
+                  <option value="2">2 — Ambulatory, Capable of Self-Care</option>
+                  <option value="3">3 — Limited Self-Care</option>
+                </select>
+              </label>
+              <label style={{ fontSize: 11.5, fontWeight: 600, color: '#334155', display: 'flex', alignItems: 'center', gap: 8, paddingTop: 18 }}>
+                <input type="checkbox" checked={cirrhosis} onChange={e => setCirrhosis(e.target.checked)} />
+                Cirrhosis Present
+              </label>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+              <label style={{ fontSize: 11.5, fontWeight: 600, display: 'flex', flexDirection: 'column', gap: 4, padding: 12, borderRadius: 10, background: '#F1F5F9', border: '1px dashed #94A3B8' }}>
+                <span>Abdominal/Hepatic 3D CT Volume (.nii, .nii.gz, .dcm)</span>
+                {ctFile && <span style={{ color: '#047857', fontSize: 11 }}>Selected file: {ctFile.name} ({(ctFile.size / (1024 * 1024)).toFixed(2)} MB)</span>}
+                <input type="file" accept=".nii,.nii.gz,.gz,.dcm,application/octet-stream,*/*" onChange={e => setCtFile(e.target.files?.[0] || null)} style={{ fontSize: 11 }} />
+              </label>
+              <label style={{ fontSize: 11.5, fontWeight: 600, display: 'flex', flexDirection: 'column', gap: 4, padding: 12, borderRadius: 10, background: '#F1F5F9', border: '1px dashed #94A3B8' }}>
+                <span>Lab Report (.csv, .json, .pdf)</span>
+                {reportFile && <span style={{ color: '#1D4ED8', fontSize: 11 }}>Selected file: {reportFile.name}</span>}
+                {autoFillBadge && (
+                  <span style={{ display: 'inline-block', alignSelf: 'flex-start', padding: '2px 8px', borderRadius: 999, background: '#ECFDF5', border: '1px solid #6EE7B7', color: '#047857', fontSize: 11, fontWeight: 700 }}>
+                    {autoFillBadge}
+                  </span>
+                )}
+                <input type="file" accept=".csv,.json,.pdf" onChange={handleReportUpload} style={{ fontSize: 11 }} />
+              </label>
+            </div>
+
+            <button type="submit" disabled={submitting} style={{ alignSelf: 'flex-start', padding: '10px 18px', borderRadius: 10, border: 'none', background: '#1D4ED8', color: '#FFFFFF', fontWeight: 700, fontSize: 13, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <Send size={15} /> {submitting ? 'Uploading & Preprocessing 3D CT Volume...' : 'Normalize & Send to Hepatologist Queue'}
+            </button>
+          </form>
+
+          {lastResult && (
+            <section style={{ background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 16, padding: 20, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+              <div>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#059669' }}><FileText size={13} style={{ verticalAlign: 'middle' }} /> SUBMITTED TO DOCTOR UNREVIEWED QUEUE</div>
+                <div style={{ fontSize: 17, fontWeight: 800, marginTop: 2 }}>{lastResult.patient_name} ({lastResult.patient_id})</div>
+                <div style={{ fontSize: 12.5, color: '#475569', marginTop: 2 }}>
+                  AFP: {lastResult.metrics?.afp} ng/mL · ALBI: {lastResult.metrics?.albi_grade} · LI-RADS: {lastResult.metrics?.lirads_category} · Risk: {lastResult.hazard_scores?.risk_tier}
                 </div>
-              </section>
-
-              <section className="panel">
-                <table className="patient-table">
-                  <thead>
-                    <tr>
-                      <th>Report ID</th>
-                      <th>Date Completed</th>
-                      <th>Patient Name</th>
-                      <th>Verified By</th>
-                      <th>PDF Report</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td><strong>REP-LAB-8812</strong></td>
-                      <td>2026-09-24</td>
-                      <td>James Morrison</td>
-                      <td>Tech Alex Mercer</td>
-                      <td><button className="outline-button" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={() => showNotice('Downloading archived lab report PDF…')}><FileText size={14} /> PDF</button></td>
-                    </tr>
-                    <tr>
-                      <td><strong>REP-LAB-8809</strong></td>
-                      <td>2026-09-22</td>
-                      <td>Eleanor Vance</td>
-                      <td>Tech Alex Mercer</td>
-                      <td><button className="outline-button" style={{ padding: '4px 8px', fontSize: '11px' }} onClick={() => showNotice('Downloading archived lab report PDF…')}><FileText size={14} /> PDF</button></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </section>
-            </>
-          )}
-
-          {/* ── 10. NOTIFICATIONS ──────────────────────────────────────────── */}
-          {activeNav === 'Notifications' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><Bell size={14} /> LAB ALERT CENTER</div>
-                  <h1>Pathology Alerts & Critical Value Notifications</h1>
-                  <p>Real-time notifications for critical lab values and doctor stat orders.</p>
-                </div>
-              </section>
-
-              <div className="panel" style={{ padding: '20px' }}>
-                <div className="setting-row"><span><strong>CRITICAL ALERT: Serum AFP &gt; 900 ng/mL</strong><small>Patient James Morrison (PT-10482) — Dr. Riley Chen notified</small></span><span className="badge-tag red">Critical</span></div>
-                <div className="setting-row"><span><strong>STAT Order Accepted: REQ-88101</strong><small>Specimen received in centrifuge bay</small></span><span className="badge-tag cyan">Active</span></div>
-                <div className="setting-row"><span><strong>OCR Engine Calibrated</strong><small>Extraction accuracy verified at 98.4%</small></span><span className="badge-tag green">Normal</span></div>
-              </div>
-            </>
-          )}
-
-          {/* ── 11. PROFILE ────────────────────────────────────────────────── */}
-          {activeNav === 'Profile' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><User size={14} /> PATHOLOGIST CREDENTIALS</div>
-                  <h1>Lab Technician Profile</h1>
-                  <p>Technician credentials, digital signature settings, and active shift log.</p>
-                </div>
-              </section>
-
-              <div className="panel setting-card" style={{ maxWidth: '600px' }}>
-                <h2>{user?.name || 'Tech Alex Mercer'}</h2>
-                <div className="setting-row"><span>License ID</span><strong>PATH-LIC-88401</strong></div>
-                <div className="setting-row"><span>Role & Department</span><strong>Senior Pathologist · Clinical Lab</strong></div>
-                <div className="setting-row"><span>Digital Signature</span><span className="badge-tag green">Verified RSA Key</span></div>
-                <div className="setting-row"><span>Reports Signed Today</span><strong>18 Verified Reports</strong></div>
-              </div>
-            </>
-          )}
-
-          {/* ── 12. SETTINGS ───────────────────────────────────────────────── */}
-          {activeNav === 'Settings' && (
-            <>
-              <section className="page-intro">
-                <div>
-                  <div className="eyebrow" style={{ color: '#06b6d4' }}><Settings size={14} /> LIMS CONFIGURATION</div>
-                  <h1>Laboratory System Settings</h1>
-                  <p>Manage LIMS network connection, OCR extraction thresholds, and reference ranges.</p>
-                </div>
-              </section>
-
-              <div className="settings-grid">
-                <div className="panel setting-card">
-                  <h2>LIMS Network Settings</h2>
-                  <div className="setting-row"><span>LIMS Auto-Analyzer Feed</span><span className="badge-tag green">Configured ({API_BASE})</span></div>
-                  <div className="setting-row"><span>Auto-Sync Interval</span><strong>5 Minutes</strong></div>
-                </div>
-
-                <div className="panel setting-card">
-                  <h2>AI OCR Thresholds</h2>
-                  <div className="setting-row"><span>Min Extraction Confidence</span><strong>90% Confidence</strong></div>
-                  <div className="setting-row"><span>Mandatory Verification</span><span className="badge-tag yellow">Enabled</span></div>
+                <div style={{ fontSize: 11.5, marginTop: 4, fontWeight: 600, color: lastResult.ct_scan_attached ? '#047857' : '#64748B' }}>
+                  {lastResult.ct_scan_attached
+                    ? `Persisted 3D CT: ${lastResult.ct_scan_filename} (auto-loads for Doctor)`
+                    : 'No 3D CT attached (biomarkers only)'}
                 </div>
               </div>
-            </>
+              <button type="button" onClick={handleDownloadPdf} style={{ padding: '9px 14px', borderRadius: 10, border: '1px solid #1D4ED8', background: '#EFF6FF', color: '#1E40AF', fontSize: 12.5, fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Download size={15} /> Download Lab Summary PDF
+              </button>
+            </section>
           )}
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   )
 }

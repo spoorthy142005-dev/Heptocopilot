@@ -3,13 +3,13 @@ import { BrainCircuit, Check, Copy, Table, Code } from 'lucide-react'
 
 export const SUBSYSTEM_METRICS = [
   {
-    subsystem: '3D Volumetric Segmentation (nnU-Net)',
+    subsystem: '3D Lesion Segmentation',
     metric: 'Dice Similarity Coefficient (DSC)',
     score: '≥ 0.90',
     color: '#00f2fe'
   },
   {
-    subsystem: 'Pathology Classifier (ConvNeXt-Small)',
+    subsystem: 'Lesion Pathology Classification',
     metric: 'AUC-ROC Score',
     score: '91.4%',
     color: '#10b981'
@@ -21,13 +21,13 @@ export const SUBSYSTEM_METRICS = [
     color: '#c084fc'
   },
   {
-    subsystem: 'Knowledge-Grounded Reporting (LangChain RAG)',
+    subsystem: 'Guideline-Grounded Reporting',
     metric: 'Guideline Grounding Confidence',
     score: '94.2%',
     color: '#3b82f6'
   },
   {
-    subsystem: 'API Gateway (FastAPI / Uvicorn)',
+    subsystem: 'Clinical API Service',
     metric: 'Mean Response Latency',
     score: '142 ms',
     color: '#f59e0b'
@@ -58,7 +58,7 @@ export default function SubsystemPerformanceCard({ onNotice }) {
             Subsystem Core Metrics & Performance Scorecard
           </h2>
           <p style={{ fontSize: '12px', color: '#475569', margin: '4px 0 0 0' }}>
-            Target evaluation benchmarks across deep learning modules and API engines (unverified until clinical cohort training is complete).
+            Target evaluation benchmarks (unverified until full clinical cohort training is complete).
           </p>
         </div>
 

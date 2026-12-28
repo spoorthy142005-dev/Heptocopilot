@@ -66,6 +66,7 @@ class LangChainRAGPipeline:
         try:
             from backend.rag_engine_faiss import GroundedClinicalRAGChain
             rag_chain = GroundedClinicalRAGChain()
+            lang = patient_info.get("language") or patient_info.get("target_language") or "en"
             report_data = rag_chain.generate_clinical_report(
                 patient_name=name,
                 mrn=patient_info.get("mrn", "MRN-88401"),
@@ -78,13 +79,21 @@ class LangChainRAGPipeline:
                 lirads_category=lirads,
                 albi_grade=patient_info.get("albi_grade", "Grade 2"),
                 child_pugh=patient_info.get("child_pugh", "Class A"),
+                language=lang,
             )
             return {
                 "pipeline": "LangChain Grounded Clinical RAG Core (FAISS)",
                 "langchain_version": "1.4.4",
                 "vectorstore": "FAISS Local Flat Index",
                 "chain_type": "RetrievalQA / GroundedClinicalRAGChain",
+                "language": report_data.get("language", "en"),
+                "language_name": report_data.get("language_name", "English"),
+                "synthesis_mode": report_data.get("synthesis_mode", "template_fallback"),
+                "clinical_pathway": report_data.get("clinical_pathway", ""),
+                "primary_recommendation": report_data.get("primary_recommendation", ""),
+                "patient_friendly_summary": report_data.get("patient_friendly_summary", ""),
                 "langchain_report": report_data["full_report_markdown"],
+                "grounded_narrative": report_data["full_report_markdown"],
                 "report_sections": report_data["sections"],
                 "retrieved_documents": report_data["retrieved_guidelines"],
                 "grounding_confidence": report_data["grounding_confidence"],

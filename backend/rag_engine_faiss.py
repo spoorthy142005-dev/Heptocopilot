@@ -28,20 +28,19 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from langchain_core.documents import Document
-from langchain_community.vectorstores import FAISS
-try:
-    from langchain_huggingface import HuggingFaceEmbeddings
-    _EMBEDDINGS_BACKEND = "langchain_huggingface"
-except ImportError:
-    from langchain_community.embeddings import HuggingFaceEmbeddings
-    _EMBEDDINGS_BACKEND = "langchain_community_fallback"
+# Heavy LangChain / FAISS / HuggingFace imports are deferred to lazy helpers below
+# so importing this module (and booting uvicorn) stays near-instant.
+_EMBEDDINGS_BACKEND = "uninitialized"
 
+
+
+from backend.i18n_templates import LANGUAGE_NAMES, REPORT_I18N, localize_phrase, normalize_language
 
 
 def _synthesize_with_optional_llm(
     patient_context: str,
     retrieved_docs_meta: List[Dict[str, Any]],
+    language: str = "en",
 ) -> Tuple[Optional[str], str, Optional[str]]:
     """Optional env-gated LLM synthesis strictly grounded on retrieved FAISS guidelines.
 
@@ -61,10 +60,13 @@ def _synthesize_with_optional_llm(
         f"[{i}] {g['guideline']} ({g['section']}, DOI:{g['doi']}): {g['excerpt']}"
         for i, g in enumerate(retrieved_docs_meta, start=1)
     )
+    lang_code = normalize_language(language)
+    lang_name = LANGUAGE_NAMES.get(lang_code, "English")
     prompt = (
         "You are a hepatology clinical decision-support assistant. Using ONLY the retrieved "
         "guideline excerpts below, write a concise 3-part narrative (Executive Summary, "
         "Staging Justification, Guideline-Backed Recommendations) with inline citations [1], [2]. "
+        f"Write the entire clinical report in {lang_name}. Keep standard medical acronyms (BCLC, LI-RADS, AFP, ALBI, TACE) intact. "
         "Do NOT claim autonomous diagnosis or invent metrics not present in the context.\n\n"
         f"PATIENT CONTEXT:\n{patient_context}\n\nRETRIEVED GUIDELINES:\n{evidence}"
     )
@@ -243,13 +245,19 @@ GUIDELINES_CORPUS: List[Dict[str, Any]] = [
 ]
 
 
-_CACHED_EMBEDDINGS: Optional[HuggingFaceEmbeddings] = None
+_CACHED_EMBEDDINGS: Optional[Any] = None
 
 
-def get_embeddings_model() -> HuggingFaceEmbeddings:
-    """Singleton getter for SentenceTransformers embeddings model."""
-    global _CACHED_EMBEDDINGS
+def get_embeddings_model() -> Any:
+    """Lazy singleton getter for SentenceTransformers embeddings model."""
+    global _CACHED_EMBEDDINGS, _EMBEDDINGS_BACKEND
     if _CACHED_EMBEDDINGS is None:
+        try:
+            from langchain_huggingface import HuggingFaceEmbeddings
+            _EMBEDDINGS_BACKEND = "langchain_huggingface"
+        except ImportError:
+            from langchain_community.embeddings import HuggingFaceEmbeddings
+            _EMBEDDINGS_BACKEND = "langchain_community_fallback"
         _CACHED_EMBEDDINGS = HuggingFaceEmbeddings(
             model_name="sentence-transformers/all-MiniLM-L6-v2"
         )
@@ -259,7 +267,7 @@ def get_embeddings_model() -> HuggingFaceEmbeddings:
 def index_medical_guidelines(
     vectorstore_dir: Union[str, Path] = DEFAULT_VECTORSTORE_DIR,
     force_reindex: bool = False,
-) -> FAISS:
+) -> Any:
     """
     Indexes the international medical guidelines corpus into a local FAISS vector store.
 
@@ -270,6 +278,9 @@ def index_medical_guidelines(
     Returns:
         FAISS vectorstore instance.
     """
+    from langchain_core.documents import Document
+    from langchain_community.vectorstores import FAISS
+
     v_path = Path(vectorstore_dir)
     embeddings = get_embeddings_model()
 
@@ -355,6 +366,7 @@ class GroundedClinicalRAGChain:
         lirads_category: str = "LR-5",
         albi_grade: str = "Grade 2",
         child_pugh: str = "Class A",
+        language: str = "en",
     ) -> Dict[str, Any]:
         """
         Executes RAG retrieval and synthesizes the 3-section structured clinical report:
@@ -468,44 +480,88 @@ class GroundedClinicalRAGChain:
                 "3. Contraindication: Avoid all tumor-directed locoregional or cytotoxic therapies per EASL Section 8.0."
             )
 
+        lang_code = normalize_language(language)
+        lang_name = LANGUAGE_NAMES.get(lang_code, "English")
+        i18n = REPORT_I18N.get(lang_code, REPORT_I18N["en"])
+        loc_tier = localize_phrase(lang_code, "risk_tier", hazard_tier)
+        loc_albi = localize_phrase(lang_code, "albi", albi_grade)
+        loc_cp = localize_phrase(lang_code, "cp", child_pugh)
+        loc_pathway = localize_phrase(lang_code, "pathway", bclc_stage if lang_code != "en" else pathway)
+        loc_primary_rec = localize_phrase(lang_code, "primary_rec", bclc_stage if lang_code != "en" else primary_rec)
+
+        fmt_ctx = {
+            "name": patient_name,
+            "mrn": mrn,
+            "age": age,
+            "gender": gender,
+            "stage": bclc_stage,
+            "lirads": lirads_category,
+            "afp": afp_ng_ml,
+            "vol": lesion_volume_cm3,
+            "hr": hazard_score,
+            "tier": loc_tier,
+            "median": median_mos,
+            "albi": loc_albi,
+            "cp": loc_cp,
+            "pathway": loc_pathway,
+            "primary_rec": loc_primary_rec,
+        }
+        patient_friendly_summary = i18n["patient_friendly"].format(**fmt_ctx)
+
+        if lang_code != "en":
+            exec_summary = i18n["exec_body"].format(**fmt_ctx)
+            staging_justification = i18n["stage_body"].format(**fmt_ctx)
+            guideline_rec = i18n["rec_body"].format(**fmt_ctx)
+            pathway = loc_pathway
+            primary_rec = loc_primary_rec
+
         # Assemble full text report
         full_report_text = (
             f"================================================================================\n"
-            f"HEPATOCOPILOT KNOWLEDGE-GROUNDED CLINICAL RAG REPORT\n"
+            f"{i18n.get('banner', 'HEPATOCOPILOT KNOWLEDGE-GROUNDED CLINICAL RAG REPORT')}\n"
             f"Grounded in: AASLD 2023, EASL 2022, ACR LI-RADS v2018, and AJCC 8th Edition\n"
             f"FAISS Dense Vector Index: backend/vectorstore/ | Embeddings: all-MiniLM-L6-v2\n"
             f"================================================================================\n\n"
-            f"SECTION 1: EXECUTIVE SUMMARY\n"
+            f"{i18n['sec_exec']}\n"
             f"--------------------------------------------------------------------------------\n"
             f"{exec_summary}\n\n"
-            f"SECTION 2: STAGING JUSTIFICATION\n"
+            f"{i18n['sec_stage']}\n"
             f"--------------------------------------------------------------------------------\n"
             f"{staging_justification}\n\n"
-            f"SECTION 3: GUIDELINE-BACKED RECOMMENDATIONS\n"
+            f"{i18n['sec_rec']}\n"
             f"--------------------------------------------------------------------------------\n"
-            f"Clinical Pathway: {pathway}\n"
-            f"Primary Recommended Intervention: {primary_rec}\n\n"
+            f"{i18n['label_pathway']}: {pathway}\n"
+            f"{i18n['label_primary_rec']}: {primary_rec}\n\n"
             f"{guideline_rec}\n\n"
-            f"SECTION 4: VERIFIABLE GUIDELINE CITATIONS (FAISS RETRIEVAL)\n"
+            f"{i18n['sec_cite']}\n"
             f"--------------------------------------------------------------------------------\n"
         )
 
         for idx, g in enumerate(retrieved_docs_meta, start=1):
-            full_report_text += (
-                f"[{idx}] {g['guideline']} ({g['topic']})\n"
-                f"    Section: {g['section']} | Distance: {g['similarity_distance']}\n"
-                f"    DOI: https://doi.org/{g['doi']}\n"
-                f"    Excerpt: \"{g['excerpt']}\"\n\n"
-            )
+            if lang_code != "en":
+                loc_exc = localize_phrase(lang_code, "cite_summary", g["guideline"])
+                full_report_text += (
+                    f"[{idx}] {g['guideline']} | DOI: https://doi.org/{g['doi']}\n"
+                    f"    {loc_exc}\n\n"
+                )
+            else:
+                full_report_text += (
+                    f"[{idx}] {g['guideline']} ({g['topic']})\n"
+                    f"    Section: {g['section']} | Distance: {g['similarity_distance']}\n"
+                    f"    DOI: https://doi.org/{g['doi']}\n"
+                    f"    Excerpt: \"{g['excerpt']}\"\n\n"
+                )
 
-        disclaimer = "NOTICE & CLINICAL DISCLAIMER: This report is generated by the HepatoCopilot clinical decision-support prototype and is NOT an autonomous diagnosis or substitute for professional medical judgement. All outputs require verification by a qualified clinician alongside complete patient history, imaging, and pathology."
+        disclaimer = i18n["disclaimer"]
         patient_ctx = (
             f"Patient: {patient_name} (MRN: {mrn}, {age}yo {gender}) | BCLC: {bclc_stage} | "
             f"LI-RADS: {lirads_category} | Volume: {lesion_volume_cm3:.2f} cm3 | "
             f"Hazard Ratio: {hazard_score:.2f} | AFP: {afp_ng_ml:.1f} ng/mL | "
             f"ALBI: {albi_grade} | Child-Pugh: {child_pugh}"
         )
-        llm_narrative, synthesis_mode, llm_model = _synthesize_with_optional_llm(patient_ctx, retrieved_docs_meta)
+        llm_narrative, synthesis_mode, llm_model = _synthesize_with_optional_llm(
+            patient_ctx, retrieved_docs_meta, language=lang_code
+        )
         if llm_narrative:
             full_report_text = (
                 "================================================================================\n"
@@ -542,6 +598,9 @@ class GroundedClinicalRAGChain:
                 "guideline_backed_recommendations": guideline_rec,
             },
             "retrieved_guidelines": retrieved_docs_meta,
+            "language": lang_code,
+            "language_name": lang_name,
+            "patient_friendly_summary": patient_friendly_summary,
             "full_report": full_report_text,
             "full_report_markdown": full_report_text,
             "grounding_confidence": computed_conf,
@@ -564,6 +623,7 @@ class GroundedClinicalRAGChain:
         lirads_category = kwargs.get("lirads_category") or kwargs.get("lirads") or "LR-5"
         albi_grade = kwargs.get("albi_grade") or "Grade 2"
         child_pugh = kwargs.get("child_pugh") or "Class A"
+        language = kwargs.get("language") or kwargs.get("target_language") or "en"
 
         return self.generate_clinical_report(
             patient_name=patient_name,
@@ -577,6 +637,7 @@ class GroundedClinicalRAGChain:
             lirads_category=lirads_category,
             albi_grade=albi_grade,
             child_pugh=child_pugh,
+            language=language,
         )
 
 

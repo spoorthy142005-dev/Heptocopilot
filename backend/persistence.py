@@ -48,6 +48,51 @@ class SQLiteStateStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS credentials (
+                    cred_id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    verified_at TEXT,
+                    password_salt TEXT,
+                    password_hash TEXT,
+                    qualification TEXT,
+                    department TEXT
+                )
+                """
+            )
+            # Safe schema migration for existing SQLite databases created before credential hashing columns
+            existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(credentials)").fetchall()}
+            for col_name in ("password_salt", "password_hash", "qualification", "department"):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE credentials ADD COLUMN {col_name} TEXT")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS lab_orders (
+                    order_id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS patient_reviews (
+                    patient_id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    reviewed_at TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chat_messages (
+                    msg_id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    timestamp TEXT
+                )
+                """
+            )
             conn.commit()
 
     def save_patient(
@@ -116,6 +161,134 @@ class SQLiteStateStore:
             ):
                 grouped.setdefault(pid, []).append(json.loads(payload_json))
         return grouped
+
+    # ── Verified Doctor / Lab Credentials ───────────────────────────────────
+    def save_credential(self, entry: Dict[str, Any]) -> None:
+        cred_id = str(entry.get("id") or "")
+        if not cred_id:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO credentials (cred_id, payload_json, verified_at, password_salt, password_hash, qualification, department)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cred_id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    verified_at = excluded.verified_at,
+                    password_salt = COALESCE(excluded.password_salt, credentials.password_salt),
+                    password_hash = COALESCE(excluded.password_hash, credentials.password_hash),
+                    qualification = COALESCE(excluded.qualification, credentials.qualification),
+                    department = COALESCE(excluded.department, credentials.department)
+                """,
+                (
+                    cred_id,
+                    json.dumps(entry),
+                    str(entry.get("verified_at") or ""),
+                    entry.get("password_salt"),
+                    entry.get("password_hash"),
+                    entry.get("qualification"),
+                    entry.get("department"),
+                ),
+            )
+            conn.commit()
+
+    def load_credentials(self) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        with self._connect() as conn:
+            for payload_json, salt, pw_hash, qual, dept in conn.execute(
+                "SELECT payload_json, password_salt, password_hash, qualification, department FROM credentials ORDER BY verified_at DESC"
+            ):
+                item = json.loads(payload_json)
+                if salt and not item.get("password_salt"):
+                    item["password_salt"] = salt
+                if pw_hash and not item.get("password_hash"):
+                    item["password_hash"] = pw_hash
+                if qual and not item.get("qualification"):
+                    item["qualification"] = qual
+                if dept and not item.get("department"):
+                    item["department"] = dept
+                rows.append(item)
+        return rows
+
+    # ── Doctor-to-Lab Orders ────────────────────────────────────────────────
+    def save_lab_order(self, order: Dict[str, Any]) -> None:
+        order_id = str(order.get("id") or "")
+        if not order_id:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO lab_orders (order_id, payload_json, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(order_id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    created_at = excluded.created_at
+                """,
+                (order_id, json.dumps(order), str(order.get("created_at") or "")),
+            )
+            conn.commit()
+
+    def load_lab_orders(self) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        with self._connect() as conn:
+            for (payload_json,) in conn.execute(
+                "SELECT payload_json FROM lab_orders ORDER BY created_at DESC"
+            ):
+                rows.append(json.loads(payload_json))
+        return rows
+
+    # ── Doctor Review & Dispatch State ──────────────────────────────────────
+    def save_patient_review(self, patient_id: str, state: Dict[str, Any]) -> None:
+        if not patient_id:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO patient_reviews (patient_id, payload_json, reviewed_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(patient_id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    reviewed_at = excluded.reviewed_at
+                """,
+                (patient_id, json.dumps(state), str(state.get("reviewed_at") or "")),
+            )
+            conn.commit()
+
+    def load_patient_reviews(self) -> Dict[str, Dict[str, Any]]:
+        reviews: Dict[str, Dict[str, Any]] = {}
+        with self._connect() as conn:
+            for pid, payload_json in conn.execute(
+                "SELECT patient_id, payload_json FROM patient_reviews"
+            ):
+                reviews[pid] = json.loads(payload_json)
+        return reviews
+
+    # ── Specialist Tumor-Board Chat Messages ────────────────────────────────
+    def save_chat_message(self, msg: Dict[str, Any]) -> None:
+        msg_id = str(msg.get("id") or "")
+        if not msg_id:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO chat_messages (msg_id, payload_json, timestamp)
+                VALUES (?, ?, ?)
+                ON CONFLICT(msg_id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    timestamp = excluded.timestamp
+                """,
+                (msg_id, json.dumps(msg), str(msg.get("timestamp") or "")),
+            )
+            conn.commit()
+
+    def load_chat_messages(self) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        with self._connect() as conn:
+            for (payload_json,) in conn.execute(
+                "SELECT payload_json FROM chat_messages ORDER BY timestamp ASC"
+            ):
+                rows.append(json.loads(payload_json))
+        return rows
 
 
 def build_optional_store() -> Optional[SQLiteStateStore]:

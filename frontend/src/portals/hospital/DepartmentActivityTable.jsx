@@ -29,7 +29,7 @@ const DEPARTMENTS_DATA = [
     beds: '120 Beds (110 occupied)',
     aiRuns: 194,
     aiLabel: '194 Runs',
-    aiType: 'ConvNeXt + Swin',
+    aiType: 'Pathology & Staging',
     aiAccuracy: 'Target Benchmark: 94.2% AUC',
     status: 'Optimal',
     statusTier: 'optimal',
@@ -59,7 +59,7 @@ const DEPARTMENTS_DATA = [
     beds: '4 Scanners (Siemens 128-slice)',
     aiRuns: 142,
     aiLabel: '142 CT Scans',
-    aiType: 'nnU-Net 3D Volume',
+    aiType: '3D Volume Review',
     aiAccuracy: '0.92 Dice Index',
     status: 'Optimal',
     statusTier: 'optimal',
@@ -149,12 +149,12 @@ const DEPARTMENTS_DATA = [
     beds: 'Dedicated GPU Cluster',
     aiRuns: 484,
     aiLabel: '484 System Runs',
-    aiType: 'PyTorch v2.4 Multi-Model',
+    aiType: 'Multimodal Assessment',
     aiAccuracy: 'Target Benchmark: 91.4% AUC-ROC',
     status: 'Optimal',
     statusTier: 'optimal',
     latency: '14ms Pipeline',
-    equipment: 'NVIDIA DGX A100 GPU Cluster, Encrypted FHIR v4 Integration Bridge, RAG Knowledge Base',
+    equipment: 'Clinical Decision-Support Server, Guideline Knowledge Base',
     primaryFocus: 'Longitudinal risk fusion, real-time SHAP explainability, multimodal survival prognosis telemetry'
   }
 ]
@@ -586,7 +586,7 @@ export default function DepartmentActivityTable({ onShowNotice }) {
                   <div className="modal-ai-box">
                     <span className="ai-box-label">Primary AI Architecture</span>
                     <strong>{selectedDept.aiType}</strong>
-                    <span className="ai-box-foot">PyTorch v2.4</span>
+                    <span className="ai-box-foot">Decision Support</span>
                   </div>
                   <div className="modal-ai-box">
                     <span className="ai-box-label">Model Benchmark</span>
